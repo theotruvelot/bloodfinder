@@ -1,54 +1,59 @@
 # bloodfinder
 
-Un gestionnaire de fichiers au clavier pour macOS, avec un graphe de tes fichiers et un serveur MCP. Tout est écrit en [Blood](https://github.com/anomalyco/blood), sans Swift ni Objective-C.
+> [!WARNING]
+> **This project is vibecoded.** Nearly all of it was written by an AI agent (Claude Code), so don't assume a human has checked every line. It moves, renames and trashes your files: expect bugs, keep backups, and use it at your own risk.
+
+A keyboard file manager for macOS, with a graph of your files and an MCP server. All of it is written in [Blood](https://github.com/anomalyco/blood), with no Swift or Objective-C.
+
+**The interface is in French only for now.**
 
 ```sh
-./install.sh             # compile, installe dans ~/Applications et ouvre
-./install.sh --uninstall # retire l'app ; tes réglages restent
+./install.sh             # build, install in ~/Applications and open
+./install.sh --uninstall # remove the app; your settings stay
 ```
 
-Il faut Blood 0.0.25 et un Mac Apple Silicon. Sur un Mac où le projet n'a jamais été compilé, lance d'abord `blood pkg fetch`.
+You need Blood 0.0.25 and an Apple Silicon Mac. On a Mac where the project was never built, run `blood pkg fetch` first.
 
-L'app ressemble à une petite machine : des touches en bas, qui se cliquent aussi, un écran noir pour ce que tu regardes, un compteur pour ce qui se passe. Les quatre boutons ronds indiquent la ligne, le tri, la part de fichiers marqués et ce que tu peux annuler ; ils ne se tournent pas. Chaque couleur est un type de fichier.
+The app looks like a small machine: keys at the bottom, which can be clicked too, a black screen for what you look at, a counter for what is going on. The four round knobs show the line, the sort order, the share of marked files and what you can undo; they don't turn. Each colour is a kind of file.
 
-Au premier lancement, six cartes montrent l'essentiel. macOS demande ensuite l'accès à Documents, Bureau ou Téléchargements la première fois que tu y vas.
+On first launch, six cards show the essentials. macOS then asks for access to Documents, Desktop or Downloads the first time you go there.
 
-**Rien n'est écrasé ni effacé pour de bon.** Un nom déjà pris reste à son fichier, « supprimer » veut dire « mettre à la corbeille », et `u` annule.
+**Nothing is overwritten or deleted for good.** A name that is taken stays with its file, "delete" means "move to the trash", and `u` undoes.
 
-## Raccourcis
+## Shortcuts
 
-`?` les montre tous, `:` lance n'importe quelle action par son nom. Après une première touche comme `g`, une aide montre la suite.
+`?` shows them all, `:` runs any action by its name. After a first key such as `g`, a hint shows what can follow.
 
-| Touches | Effet |
+| Keys | What they do |
 |---|---|
-| `h j k l` ou flèches | Dossier parent, bas, haut, entrer |
-| `↩` / `Espace` | Ouvrir / voir en grand |
-| `g h` `g d` `g t` `g p` | Maison, Documents, Téléchargements, un chemin tapé (Tab complète) |
-| `H` `L` | Dossier précédent, suivant |
-| `v` / `J K` / `⌘A` | Marquer / étendre / tout marquer |
-| `y` `x` `p` | Copier, couper, coller (aussi `⌘C ⌘X ⌘V`, y compris avec le Finder) |
-| `d d` / `r` / `n` `N` / `D` | Corbeille / renommer / nouveau fichier, dossier / dupliquer |
-| `u` / `⌃R` | Annuler / refaire |
-| `f` / `F` / `/` | Chercher un fichier / dans les textes / filtrer le dossier |
-| `Tab` | Graphe, et retour à la liste sur le fichier choisi |
-| `t` `w` `⌘1…9` | Onglets |
-| `a` | Ouvrir avec l'app de ton choix |
-| `e` `o` `O` `c` | Éditeur, terminal ici, montrer dans le Finder, copier le chemin |
-| `⌘Y` | Voir ce que l'agent propose |
+| `h j k l` or arrows | Parent folder, down, up, enter |
+| `↩` / `Space` | Open / see it large |
+| `g h` `g d` `g t` `g p` | Home, Documents, Downloads, a path you type (Tab completes) |
+| `H` `L` | Previous folder, next |
+| `v` / `J K` / `⌘A` | Mark / extend / mark all |
+| `y` `x` `p` | Copy, cut, paste (also `⌘C ⌘X ⌘V`, including with the Finder) |
+| `d d` / `r` / `n` `N` / `D` | Trash / rename / new file, folder / duplicate |
+| `u` / `⌃R` | Undo / redo |
+| `f` / `F` / `/` | Find a file / search in texts / filter the folder |
+| `Tab` | Graph, and back to the list on the chosen file |
+| `t` `w` `⌘1…9` | Tabs |
+| `a` | Open with the app of your choice |
+| `e` `o` `O` `c` | Editor, terminal here, show in the Finder, copy the path |
+| `⌘Y` | See what the agent suggests |
 
-`5j` descend de cinq lignes : les chiffres à gauche de la liste donnent la distance au curseur. En bas de la liste, `j` ou `↓` revient en haut, et l'inverse. La souris marche aussi, mais rien n'en a besoin.
+`5j` goes down five lines: the numbers on the left of the list give the distance to the cursor. At the bottom of the list, `j` or `↓` goes back to the top, and the other way round. The mouse works too, but nothing needs it.
 
-## Ouvrir avec une app
+## Opening with an app
 
-`a` ouvre le fichier, le dossier ou tout ce qui est marqué avec l'app que tu choisis. Celle par défaut et celles qui se disent capables viennent en premier, puis toutes les autres ; tape quelques lettres de son nom. `Tab` vise le dossier où tu es plutôt que ce qui est choisi : pratique pour ouvrir un projet entier dans un éditeur.
+`a` opens the file, the folder or everything marked with the app you pick. The default one and those that say they can come first, then all the others; type a few letters of its name. `Tab` aims at the folder you are in rather than at what is chosen: handy to open a whole project in an editor.
 
-`⌘↩` dans cette liste ouvre le fichier et garde l'app pour tous ceux du même type : ensuite, `↩` l'utilise. Refais `⌘↩` sur cette app pour l'oublier. Le choix s'écrit dans les réglages (`app = csv, /Applications/Numbers.app`) et ne vaut que dans bloodfinder : le Finder garde les siens.
+`⌘↩` in that list opens the file and keeps the app for every file of the same kind: from then on, `↩` uses it. `⌘↩` on that app again forgets it. The choice is written in the settings (`app = csv, /Applications/Numbers.app`) and only counts in bloodfinder: the Finder keeps its own.
 
-Pour une app dont tu te sers souvent, donne-lui sa touche dans les réglages : `bind = P, open_with, PyCharm`.
+For an app you use often, give it its key in the settings: `bind = P, open_with, PyCharm`.
 
-## Graphe
+## Graph
 
-`Tab` montre le dossier où tu es : un point par fichier, un trait clair entre deux fichiers dont l'un cite l'autre, un carré par dossier. Sont compris les liens Markdown, les `[[notes]]` et les imports relatifs ou par nom de module des langages courants. Les flèches vont au point voisin, `m` suit les liens, `T` cache les traits des dossiers, `+ - 0` zooment. Au-delà de 260 points, le graphe s'arrête et le dit : ouvre un sous-dossier.
+`Tab` shows the folder you are in: a dot per file, a light line between two files when one mentions the other, a square per folder. It understands Markdown links, `[[notes]]`, and imports, relative or by module name, of common languages. Arrows go to the nearest dot, `m` follows links, `T` hides the lines of folders, `+ - 0` zoom. Past 260 dots, the graph stops and says so: open a subfolder.
 
 ## Agent (MCP)
 
@@ -56,48 +61,48 @@ Pour une app dont tu te sers souvent, donne-lui sa touche dans les réglages : `
 claude mcp add bloodfinder -- ~/Applications/Bloodfinder.app/Contents/MacOS/bloodfinder mcp
 ```
 
-| Outil | Effet |
+| Tool | What it does |
 |---|---|
-| `list_folder` `find_files` `search_text` `read_file` `graph` | Lire, même quand l'app est fermée |
-| `context` | Où tu es, et ce que tu as marqué |
-| `show` | Te montrer un fichier dans un nouvel onglet |
-| `propose` | Proposer de déplacer, renommer, copier, créer ou mettre à la corbeille |
+| `list_folder` `find_files` `search_text` `read_file` `graph` | Read, even when the app is closed |
+| `context` | Where you are, and what you marked |
+| `show` | Show you a file in a new tab |
+| `propose` | Suggest moving, renaming, copying, creating or trashing |
 
-`propose` ne change rien. L'app affiche un bandeau ; `⌘Y` ouvre la liste des étapes, `Espace` en décoche, `↩` accepte, `Échap` refuse. Après, `u` annule le tout. Sans réponse, la proposition disparaît au bout de quatre minutes.
+`propose` changes nothing. The app shows a banner; `⌘Y` opens the list of steps, `Space` unticks some, `↩` accepts, `Esc` refuses. Afterwards, `u` undoes the whole thing. Without an answer, the suggestion goes away after four minutes.
 
-L'agent reste sous `mcp_root` (ta maison par défaut), même à travers les liens. Les fichiers cachés et la Bibliothèque lui sont interdits. **Ce qu'il lit part chez son fournisseur** : pour limiter ça, mets par exemple `mcp_root = ~/Documents/projets`, ou `mcp = false` pour tout couper.
+The agent stays under `mcp_root` (your home by default), even through links. Hidden files and the Library are off limits to it. **What it reads goes to its provider**: to narrow that, set for example `mcp_root = ~/Documents/projects`, or `mcp = false` to turn it all off.
 
-## Réglages
+## Settings
 
-Dans `~/.config/bloodfinder/bloodfinder.conf`, que `⌘,` ouvre et que `⇧⌘R` recharge. Chaque raccourci y est une ligne `bind = touches, action`. `bind = b, exec, commande` lance une commande dans le dossier, avec les fichiers choisis dans `"$@"`. `bloodfinder check` signale les erreurs ; une ligne fausse n'empêche pas les autres de marcher.
+In `~/.config/bloodfinder/bloodfinder.conf`, which `⌘,` opens and `⇧⌘R` reloads. Each shortcut there is a line `bind = keys, action`. `bind = b, exec, command` runs a command in the folder, with the chosen files in `"$@"`. `bloodfinder check` reports mistakes; a wrong line doesn't stop the others from working.
 
-## À savoir
+## Good to know
 
-- **`u` n'annule pas** ce que font tes commandes `exec`, ni ce que tu changes dans d'autres apps. L'historique repart de zéro à chaque lancement.
-- **Entre deux disques**, déplacer devient copier, puis mettre l'original à la corbeille.
-- **Un seul changement à la fois.** `Échap` arrête une copie, dont il ne reste alors rien. L'app refuse de quitter avant la fin.
-- **iCloud** : parcourir un dossier ne télécharge rien, donc un fichier resté en ligne n'a pas d'aperçu.
-- **Pas de glisser-déposer**, pas d'aperçu des vidéos, pas de saisie en japonais ou en chinois dans les champs.
-- **Après une recompilation**, macOS peut redemander l'accès aux dossiers, sauf avec un certificat : `BLOODFINDER_SIGN="…" ./install.sh`.
+- **`u` doesn't undo** what your `exec` commands do, nor what you change in other apps. The history starts from nothing at each launch.
+- **Between two disks**, moving becomes copying, then trashing the original.
+- **One change at a time.** `Esc` stops a copy, of which nothing is then left. The app refuses to quit before the end.
+- **iCloud**: browsing a folder downloads nothing, so a file that is only online has no preview.
+- **No drag and drop**, no video preview, no Japanese or Chinese input in the fields.
+- **After a rebuild**, macOS may ask again for access to folders, unless you have a certificate: `BLOODFINDER_SIGN="…" ./install.sh`.
 
 ## Code
 
-| Fichier | Rôle |
+| File | Role |
 |---|---|
-| `app.blood` | Ce que fait chaque touche |
-| `kit.blood`, `view.blood` | Couleurs, touches, boutons, écrans ; ce qui s'affiche |
-| `scene.blood`, `paint.blood` | Description d'une image, son dessin |
-| `programs.blood` | Les apps du Mac |
-| `ops.blood`, `disk.blood` | Étapes, annulation ; leur exécution sur le disque |
-| `tab.blood`, `field.blood`, `names.blood` | Liste, champ de texte, noms et chemins |
-| `walk.blood`, `search.blood`, `fuzzy.blood` | Parcours et recherches |
-| `links.blood`, `graph.blood`, `atlas.blood` | Liens entre fichiers, placement, lecture |
-| `agent.blood`, `tools.blood`, `door.blood` | Ce que l'agent peut demander, serveur MCP, prise vers l'app |
-| `config.blood`, `tour.blood` | Réglages, cartes du début |
-| `mac.blood`, `window.blood`, `desk.blood`, `main.blood` | Appels à macOS, fenêtre, presse-papiers, boucle |
+| `app.blood` | What each key does |
+| `kit.blood`, `view.blood` | Colours, keys, knobs, screens; what is shown |
+| `scene.blood`, `paint.blood` | Description of a picture, drawing it |
+| `programs.blood` | The apps of the Mac |
+| `ops.blood`, `disk.blood` | Steps, undo; carrying them out on disk |
+| `tab.blood`, `field.blood`, `names.blood` | List, text field, names and paths |
+| `walk.blood`, `search.blood`, `fuzzy.blood` | Walking folders and searching |
+| `links.blood`, `graph.blood`, `atlas.blood` | Links between files, placing them, reading them |
+| `agent.blood`, `tools.blood`, `door.blood` | What the agent may ask for, MCP server, socket to the app |
+| `config.blood`, `tour.blood` | Settings, first cards |
+| `mac.blood`, `window.blood`, `desk.blood`, `main.blood` | Calls to macOS, window, clipboard, loop |
 
 ```sh
 blood test
 ```
 
-L'idée de piloter AppKit depuis Blood, sans code natif, vient de [BloodKit](https://rastreus.com/bloodkit/). Blood est en pré-alpha : `package.blood` fixe la version 0.0.25.
+The idea of driving AppKit from Blood, without native code, comes from [BloodKit](https://rastreus.com/bloodkit/). Blood is in pre-alpha: `package.blood` pins version 0.0.25.
