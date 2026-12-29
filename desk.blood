@@ -1,0 +1,102 @@
+/// What the app asks of the rest of the Mac: the clipboard and the other apps.
+namespace bloodfinder.desk
+
+pub service Desk {
+    fn clip_files(paths: Vec<str>)
+    fn clip_paths() -> Vec<str>
+    fn clip_text(text: str)
+    fn clip_read() -> str
+    /// Opens files with an app, given by name or by path, or with the one that macOS picks for them when
+    /// `app` is empty.
+    fn open(paths: Vec<str>, app: str) -> bool
+    /// The apps that say they can open something. The one that macOS would pick comes first.
+    fn openers(path: str) -> Vec<str>
+    /// The name of an app in the user's language.
+    fn app_name(path: str) -> str
+    fn reveal(paths: Vec<str>)
+    /// Runs a command of the user's settings in `dir`, with the paths as its arguments.
+    fn exec(command: str, dir: str, paths: Vec<str>)
+    fn hide()
+    fn minimize()
+    /// Seconds between local time and UTC at a given moment.
+    fn offset(unix_s: i64) -> i64
+    /// Answers a request of the agent.
+    fn reply(id: u64, text: str)
+}
+
+pub layer Real(app: bloodfinder.mac.Obj, window: bloodfinder.mac.Obj, door: view bloodfinder.door.Door): Desk needs { bloodfinder.mac.Mac } {
+    fn clip_files(paths: Vec<str>) {
+        let b = bloodfinder.mac.Mac.board(bloodfinder.mac.Mac.board_class())
+        let _ = bloodfinder.mac.Mac.clear_board(b)
+        let _ = bloodfinder.mac.Mac.write_board(b, bloodfinder.mac.urls(paths))
+    }
+    fn clip_paths() -> Vec<str> {
+        let out: Vec<str> = []
+        let .Some(items) = bloodfinder.mac.Mac.board_items(bloodfinder.mac.Mac.board(bloodfinder.mac.Mac.board_class())) else { return out }
+        for i in 0..bloodfinder.mac.Mac.count(items) {
+            let .Some(s) = bloodfinder.mac.Mac.read_text(bloodfinder.mac.Mac.at(items, i), bloodfinder.mac.text("public.file-url")) else { continue }
+            let .Some(u) = bloodfinder.mac.Mac.url(bloodfinder.mac.Mac.url_class(), s) else { continue }
+            // Finder gives addresses by number (`file:///.file/id=…`), which this turns into paths.
+            let .Some(p) = bloodfinder.mac.Mac.url_path(bloodfinder.mac.Mac.path_url(u) ?? u) else { continue }
+            if bloodfinder.mac.Mac.utf8(p) is .Some(t) { out.push(t) }
+        }
+        out
+    }
+    fn clip_text(text: str) {
+        let b = bloodfinder.mac.Mac.board(bloodfinder.mac.Mac.board_class())
+        let _ = bloodfinder.mac.Mac.clear_board(b)
+        let _ = bloodfinder.mac.Mac.write_text(b, bloodfinder.mac.text(text), bloodfinder.mac.text("public.utf8-plain-text"))
+    }
+    fn clip_read() -> str {
+        let .Some(s) = bloodfinder.mac.Mac.read_text(bloodfinder.mac.Mac.board(bloodfinder.mac.Mac.board_class()), bloodfinder.mac.text("public.utf8-plain-text")) else { return "" }
+        bloodfinder.mac.Mac.utf8(s) ?? ""
+    }
+    fn open(paths: Vec<str>, app: str) -> bool {
+        let ws = bloodfinder.mac.Mac.workspace(bloodfinder.mac.Mac.workspace_class())
+        if app.is_empty() {
+            let ok = true
+            for p in paths { ok = bloodfinder.mac.Mac.open_url(ws, bloodfinder.mac.Mac.file_url(bloodfinder.mac.Mac.url_class(), bloodfinder.mac.text(p))) && ok }
+            return ok
+        }
+        let at = if app.starts_with("/") { bloodfinder.mac.text(app) } else { bloodfinder.mac.Mac.find_app(ws, bloodfinder.mac.text(app)) ?? return false }
+        let how = bloodfinder.mac.Mac.opening(bloodfinder.mac.Mac.opening_class())
+        bloodfinder.mac.Mac.open_with(ws, bloodfinder.mac.urls(paths), bloodfinder.mac.Mac.file_url(bloodfinder.mac.Mac.url_class(), at), how, .None)
+        true
+    }
+    fn openers(path: str) -> Vec<str> {
+        let out: Vec<str> = []
+        let ws = bloodfinder.mac.Mac.workspace(bloodfinder.mac.Mac.workspace_class())
+        let u = bloodfinder.mac.Mac.file_url(bloodfinder.mac.Mac.url_class(), bloodfinder.mac.text(path))
+        if bloodfinder.mac.Mac.opener(ws, u) is .Some(app) { if path_of(app) is .Some(p) { out.push(p) } }
+        let .Some(list) = bloodfinder.mac.Mac.openers(ws, u) else { return out }
+        for i in 0..bloodfinder.mac.Mac.count(list) {
+            if path_of(bloodfinder.mac.Mac.at(list, i)) is .Some(p) { if !out.contains(p) { out.push(p) } }
+        }
+        out
+    }
+    fn app_name(path: str) -> str {
+        let .Some(s) = bloodfinder.mac.Mac.display_name(bloodfinder.mac.Mac.manager(bloodfinder.mac.Mac.manager_class()), bloodfinder.mac.text(path)) else { return "" }
+        bloodfinder.mac.Mac.utf8(s) ?? ""
+    }
+    fn reveal(paths: Vec<str>) { bloodfinder.mac.Mac.reveal(bloodfinder.mac.Mac.workspace(bloodfinder.mac.Mac.workspace_class()), bloodfinder.mac.urls(paths)) }
+    fn exec(command: str, dir: str, paths: Vec<str>) {
+        let args = bloodfinder.mac.Mac.array(bloodfinder.mac.Mac.array_class())
+        bloodfinder.mac.Mac.add(args, bloodfinder.mac.text("-c"))
+        bloodfinder.mac.Mac.add(args, bloodfinder.mac.text("cd \"$$0\" || exit\n$command"))
+        bloodfinder.mac.Mac.add(args, bloodfinder.mac.text(dir))
+        for p in paths { bloodfinder.mac.Mac.add(args, bloodfinder.mac.text(p)) }
+        let _ = bloodfinder.mac.Mac.launch(bloodfinder.mac.Mac.task_class(), bloodfinder.mac.text("/bin/sh"), args)
+    }
+    fn hide() { bloodfinder.mac.Mac.hide(app, .None) }
+    fn minimize() { bloodfinder.mac.Mac.miniaturize(window, .None) }
+    fn offset(unix_s: i64) -> i64 {
+        let when = bloodfinder.mac.Mac.date_at(bloodfinder.mac.Mac.date_class(), unix_s.to_f64())
+        bloodfinder.mac.Mac.zone_offset(bloodfinder.mac.Mac.zone(bloodfinder.mac.Mac.zone_class()), when)
+    }
+    fn reply(id: u64, text: str) { door.reply(id, text) }
+}
+
+priv fn path_of(u: bloodfinder.mac.Obj) -> Option<str> needs { bloodfinder.mac.Mac } {
+    let .Some(p) = bloodfinder.mac.Mac.url_path(u) else { return .None }
+    bloodfinder.mac.Mac.utf8(p)
+}

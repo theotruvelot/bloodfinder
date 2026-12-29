@@ -1,0 +1,461 @@
+/// The whole app, driven by its keys on real folders. Only the clipboard, the other apps and the Trash
+/// are stand-ins.
+namespace bloodfinder.app
+
+/// Works at once, and keeps its answers until the app asks for them.
+layer Now(out: view std.sync.Channel<bloodfinder.disk.Outcome>, stop: view std.sync.Atomic<bool>, trash: str): bloodfinder.disk.Disk needs { bloodfinder.mac.Files, std.sys.Fs } {
+    fn start(step: bloodfinder.ops.Step) { let _ = out.try_send(bloodfinder.disk.carry(step, stop, trash)) }
+    fn finished() -> Option<bloodfinder.disk.Outcome> { out.try_recv().ok() }
+    fn stop() {}
+    fn picture(_path: str) {}
+    fn pictured() -> Option<bloodfinder.disk.Picture> { .None }
+}
+
+/// A clipboard that holds one thing, and a list of all that the app asked for.
+layer Papers(clip: view std.sync.Channel<Vec<str>>, log: view std.sync.Channel<str>): bloodfinder.desk.Desk {
+    fn clip_files(paths: Vec<str>) {
+        while clip.try_recv().ok() is .Some(_) {}
+        let _ = clip.try_send(paths.clone())
+    }
+    fn clip_paths() -> Vec<str> {
+        let .Some(p) = clip.try_recv().ok() else { return [] }
+        let _ = clip.try_send(p.clone())
+        p
+    }
+    fn clip_text(text: str) { let _ = log.try_send("copie $text") }
+    fn clip_read() -> str { "collé" }
+    fn open(paths: Vec<str>, app: str) -> bool {
+        let _ = log.try_send("ouvre ${std.text.join(paths, " ")} $app".trim().clone())
+        true
+    }
+    fn openers(path: str) -> Vec<str> { if path.ends_with(".md") { ["/Applications/Marked.app"] } else { ["/System/Library/CoreServices/Finder.app"] } }
+    fn app_name(path: str) -> str { bloodfinder.names.stem(bloodfinder.names.leaf(path)) }
+    fn reveal(_paths: Vec<str>) {}
+    fn exec(command: str, dir: str, paths: Vec<str>) { let _ = log.try_send("$command | $dir | ${std.text.join(paths, " ")}") }
+    fn hide() {}
+    fn minimize() {}
+    fn offset(_unix_s: i64) -> i64 { 3600 }
+    fn reply(id: u64, text: str) { let _ = log.try_send("$id $text") }
+}
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(bloodfinder.names.parent(path))?
+    std.sys.Fs.write(path, std.bytes.of_str(text))?
+}
+
+/// Presses keys, written with spaces between them. `"text"` is typed.
+fn App.press(mut a: App, keys: str) needs { World } {
+    for k in keys.split(" ") {
+        if k.starts_with("'") { a.event(.Type { text: k[1..k.len()].clone() }) } else { a.event(.Key { chord: k.clone() }) }
+        let n: u64 = 0
+        while (a.work() || a.busy()) && n < 5000 { n += 1 }
+        a.look()
+    }
+}
+
+fn App.names(a: App) -> str {
+    let out: Vec<str> = []
+    for i in a.tabs[a.tab].shown { out.push(a.tabs[a.tab].all[i].name.clone()) }
+    std.text.join(out, " ")
+}
+
+/// What a test needs: a new folder with `docs/a.md`, `docs/b.md`, `src/main.py`, `src/util.py`, `.secret`
+/// and `z.txt`, and the ends of the stand-ins.
+struct Stage {
+    base: str
+    d: str
+    out: std.sync.Channel<bloodfinder.disk.Outcome>
+    stop: std.sync.Atomic<bool>
+    clip: std.sync.Channel<Vec<str>>
+    log: std.sync.Channel<str>
+}
+
+fn stage() -> Stage needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let (_, n) = std.sys.Fs.temp_seed("bfa")
+    let base = "${std.sys.Fs.resolve("/tmp")?}/bloodfinder-app-$n"
+    let d = "$base/d"
+    std.sys.Fs.make_dir_all("$base/trash")?
+    put("$d/docs/a.md", "Voir [b](b.md)")?
+    put("$d/docs/b.md", "Retour à [[a]], été")?
+    put("$d/src/main.py", "import util\n")?
+    put("$d/src/util.py", "x = 1\n")?
+    put("$d/.secret", "chut")?
+    put("$d/z.txt", "z")?
+    Stage { base, d, out: std.sync.Channel.new(0), stop: std.sync.Atomic.new(false), clip: std.sync.Channel.new(0), log: std.sync.Channel.new(0) }
+}
+
+fn Stage.end(move s: Stage) needs { std.sys.Fs } {
+    let Stage { base, d: _, out, stop: _, clip, log } = move s
+    std.sys.Fs.remove_tree(base) ?? ()
+    std.sync.Channel.release(move out)
+    std.sync.Channel.release(move clip)
+    std.sync.Channel.release(move log)
+}
+
+fn Stage.said(s: Stage) -> str { s.log.try_recv().ok() ?? "" }
+
+fn start(d: str) -> App needs { World } {
+    let a = App.new(std.sys.Fs.read_text("bloodfinder.conf") catch { _ => "" }, "/conf", d, d, true)
+    assert a.c.errors == [] && a.c.binds.len() > 50
+    a
+}
+
+/// Every file and folder under `d`, with what the files hold.
+fn tree(d: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(d)? {
+        let p = "$d/${e.name}"
+        if e.kind == .Dir {
+            out.push("$p/")
+            for x in tree(p)? { out.push(x.clone()) }
+        } else { out.push("$p = ${std.sys.Fs.read_text(p) catch { _ => "" }}") }
+    }
+    out.sort()
+    out
+}
+
+test "moving around, marks, tabs and counts" {
+    provide { std.sys.Host, bloodfinder.mac.Files } {
+        let s = stage()?
+        defer s.end()
+        provide { Now(s.out, s.stop, "${s.base}/trash"), Papers(s.clip, s.log) } {
+            let d = s.d.clone()
+            let a = start(d)
+            assert a.names() == "docs src z.txt"
+            a.press("j l")
+            assert a.here() == "$d/src" && a.names() == "main.py util.py"
+            a.press("h")
+            assert a.focus() == "$d/src"
+            a.press("g g 2 j")
+            assert a.focus() == "$d/z.txt"
+            a.press("return")
+            assert s.said() == "ouvre $d/z.txt"
+            a.press("g g v")
+            assert a.focus() == "$d/docs" && a.targets() == ["$d/docs"]
+            a.press("v")
+            assert a.tabs[a.tab].marks.len() == 0
+            a.press("v Shift+down")
+            assert a.targets() == ["$d/docs", "$d/src"]
+            a.press("esc . G")
+            assert a.names() == "docs src .secret z.txt"
+            a.press("t g h Ctrl+tab")
+            assert a.tabs.len() == 2 && a.here() == d
+            a.press("w H")
+            assert a.tabs.len() == 1
+            a.press("g p '$d/do tab return")
+            assert a.here() == "$d/docs"
+            a.press("Cmd+left")
+            assert a.here() != "$d/docs"
+            a.press("g z")
+            assert a.bad && a.note.contains("ne fait rien")
+        }
+    }
+}
+
+test "changes to files, and undo" {
+    provide { std.sys.Host, bloodfinder.mac.Files } {
+        let s = stage()?
+        defer s.end()
+        provide { Now(s.out, s.stop, "${s.base}/trash"), Papers(s.clip, s.log) } {
+            let d = s.d.clone()
+            let a = start(d)
+            let first = tree(d)?
+            // A copy next to the original gets a name of its own.
+            a.press("G y p")
+            assert a.names() == "docs src z 2.txt z.txt" && a.focus() == "$d/z 2.txt"
+            a.press("G x g g l p")
+            assert a.here() == "$d/docs" && a.focus() == "$d/docs/z.txt" && !exists("$d/z.txt")
+            // Pasting again copies nothing: what was cut is gone from there.
+            a.press("r 'y return")
+            assert a.focus() == "$d/docs/y.txt"
+            a.press("N 'neuf return n 'a.md return")
+            assert a.bad && a.note.contains("existe déjà")
+            a.press("esc g g d d")
+            assert !exists("$d/docs/neuf") && exists("$d/docs/a.md")
+            // A name can't lead elsewhere.
+            a.press("n '../x return")
+            assert a.bad && !exists("$d/x")
+            a.press("esc")
+            let last = tree(d)?
+            for _ in 0..5 { a.press("u") }
+            assert tree(d)? == first
+            for _ in 0..5 { a.press("Ctrl+r") }
+            assert tree(d)? == last
+            a.press("u u u u u u u")
+            assert a.note == "rien à annuler" && tree(d)? == first
+            // A paste over names in use.
+            a.press("g p '$d/docs return g g y p u")
+            assert tree(d)? == first
+        }
+    }
+}
+
+test "searches and the filter" {
+    provide { std.sys.Host, bloodfinder.mac.Files } {
+        let s = stage()?
+        defer s.end()
+        provide { Now(s.out, s.stop, "${s.base}/trash"), Papers(s.clip, s.log) } {
+            let d = s.d.clone()
+            let a = start(d)
+            a.press("f 'mapy")
+            assert a.search[0].hits.len() == 1
+            a.press("return")
+            assert a.focus() == "$d/src/main.py" && a.search.len() == 0
+            a.press("h h g p '$d return F 'ETE")
+            assert a.search[0].hits.len() == 1 && a.search[0].hits[0].path == "docs/b.md" && a.search[0].hits[0].line == 1
+            a.press("return")
+            assert a.focus() == "$d/docs/b.md"
+            a.press("/ 'a. return")
+            assert a.names() == "a.md"
+            a.press("esc")
+            assert a.names() == "a.md b.md"
+            a.press(": 'corbeille")
+            assert a.commands()[0].action == "trash"
+            a.press("esc")
+            assert exists("$d/docs/a.md")
+        }
+    }
+}
+
+test "the graph" {
+    provide { std.sys.Host, bloodfinder.mac.Files } {
+        let s = stage()?
+        defer s.end()
+        provide { Now(s.out, s.stop, "${s.base}/trash"), Papers(s.clip, s.log) } {
+            let d = s.d.clone()
+            let a = start(d)
+            a.press("j l tab")
+            assert a.mapped() && a.focus() == "$d/src/main.py"
+            a.press("m")
+            assert a.focus() == "$d/src/util.py"
+            a.press("tab")
+            assert !a.mapped() && a.focus() == "$d/src/util.py"
+            a.press("h tab")
+            let g = a.atlas[0].graph
+            let links: Vec<str> = []
+            for e in g.edges { if e.link { links.push("${g.nodes[e.a].rel} ${g.nodes[e.b].rel}") } }
+            links.sort()
+            assert links == ["docs/a.md docs/b.md", "docs/b.md docs/a.md", "src/main.py src/util.py"]
+            a.press("esc")
+            assert !a.mapped()
+        }
+    }
+}
+
+fn ask(d: str, steps: str) -> str { "{\"tool\":\"propose\",\"title\":\"ranger\",\"steps\":[${steps.replace("@", d)}]}" }
+
+test "the agent changes nothing without a yes" {
+    provide { std.sys.Host, bloodfinder.mac.Files } {
+        let s = stage()?
+        defer s.end()
+        provide { Now(s.out, s.stop, "${s.base}/trash"), Papers(s.clip, s.log) } {
+            let d = s.d.clone()
+            let a = start(d)
+            a.home = d.clone()
+            let first = tree(d)?
+            let two = r#"{"kind":"rename","path":"@/z.txt","to":"y.txt"},{"kind":"trash","path":"@/docs"}"#
+            a.request(5, ask(d, two))
+            assert a.proposals.len() == 1 && tree(d)? == first
+            // Return means something else until the panel is open.
+            a.press("Cmd+y esc")
+            assert tree(d)? == first && s.said().starts_with("5 {\"ok\":false")
+            a.request(6, ask(d, two))
+            a.press("Cmd+y j space return")
+            assert exists("$d/y.txt") && exists("$d/docs/a.md") && s.said().starts_with("6 {\"ok\":true")
+            a.press("u")
+            assert tree(d)? == first
+            // It left before the answer.
+            a.request(7, ask(d, two))
+            a.gone(7)
+            assert a.proposals.len() == 0
+            std.sys.Fs.symlink("/etc", "$d/dehors")?
+            for bad in [
+                r#"{"kind":"trash","path":"@/.secret"}"#, r#"{"kind":"trash","path":"@/../trash"}"#, r#"{"kind":"trash","path":"@"}"#,
+                r#"{"kind":"move","path":"@/z.txt","to":"/tmp/z.txt"}"#, r#"{"kind":"copy","path":"@/dehors/hosts","to":"@/h"}"#,
+                r#"{"kind":"move","path":"@/z.txt","to":"@/dehors/z"}"#, r#"{"kind":"move","path":"@/docs","to":"@/docs/x"}"#,
+                r#"{"kind":"folder","path":"@/Library/x"}"#, r#"{"kind":"shell","path":"@/z.txt"}"#, "",
+            ] {
+                a.request(8, ask(d, bad))
+                assert a.proposals.len() == 0 && s.said().starts_with("8 {\"ok\":false")
+            }
+            a.request(9, "n'importe quoi")
+            assert s.said().starts_with("9 {\"ok\":false")
+            // Nor can it make the app quit in the middle of a change.
+            a.job = .Some(bloodfinder.ops.job("copie", [.File { path: "$d/n" }], 0))
+            a.request(10, "{\"tool\":\"quit\"}")
+            assert !a.quit && s.said().starts_with("10 {\"ok\":false")
+            a.job = .None
+            a.request(11, "{\"tool\":\"quit\"}")
+            assert a.quit
+        }
+    }
+}
+
+test "whatever is pressed, no file is lost and undo brings all back" {
+    // Seeded tests can't touch the disk, so this one draws its own numbers.
+    for seed in 1..31u64 {
+        provide { std.sys.Host, bloodfinder.mac.Files } { round(seed)? }
+    }
+}
+
+fn round(seed: u64) needs { std.sys.Fs, std.sys.Env, bloodfinder.mac.Files } fails { std.sys.IoError } {
+    let s = stage()?
+    defer s.end()
+    provide { Now(s.out, s.stop, "${s.base}/trash"), Papers(s.clip, s.log) } {
+        let d = s.d.clone()
+        let a = start(d)
+        a.home = d.clone()
+        let first = tree(d)?
+        let keys = [
+            "j", "k", "h", "l", "G", "g g", "2 j", "v", "Cmd+a", "*", "esc", "y", "x", "p", "D", "d d", "r 'nom return", "r 'a.md return", "n 'neuf return", "N 'src return", "u", "u", "Ctrl+r",
+            "tab", "m", "return", "f 'a return", "F 'x return", "/ 'a return", ".", "s d", "s n", "t", "w", "Ctrl+tab", "H", "L", "space", ": 'dup return", "?", "g p '$d return", "R", "Cmd+y",
+        ]
+        let n = seed * 7919
+        for _ in 0..40 {
+            n = (n * 1103515245 + 12345) % 2147483648
+            a.press(keys[n / 1000 % keys.len()])
+            // The top folder is the test's own, and other apps' files are around it.
+            if a.here().len() < d.len() { a.press("esc esc esc g p '$d return") }
+            let held = "${std.text.join(tree(d)?, "\n")}\n${std.text.join(tree("${s.base}/trash")?, "\n")}\n"
+            for text in ["Voir [b](b.md)", "Retour à [[a]], été", "import util\n", "x = 1\n", "chut", "z"] { assert held.contains(" = $text\n") }
+        }
+        a.press("esc esc esc esc")
+        for _ in 0..60 { a.press("u") }
+        assert (seed, tree(d)?) == (seed, first)
+    }
+}
+test "opening with a chosen app" {
+    provide { std.sys.Host, bloodfinder.mac.Files } {
+        let s = stage()?
+        defer s.end()
+        provide { Now(s.out, s.stop, "${s.base}/trash"), Papers(s.clip, s.log) } {
+            let d = s.d.clone()
+            let a = start(d)
+            a.press("l l a")
+            assert a.over == .With && a.aims() == ["$d/docs/a.md"]
+            // The app that macOS would pick comes first, before anything is typed.
+            assert a.matching()[0].path == "/Applications/Marked.app"
+            a.press("return")
+            assert s.said() == "ouvre $d/docs/a.md /Applications/Marked.app" && a.over == .Nothing
+            // Tab turns to the folder on show, and back.
+            a.press("a tab 'find")
+            assert a.aims() == ["$d/docs"] && a.matching()[0].name == "Finder"
+            a.press("tab")
+            assert a.aims() == ["$d/docs/a.md"]
+            a.press("tab return")
+            assert s.said() == "ouvre $d/docs /System/Library/CoreServices/Finder.app"
+            // Several marked files open together, and nothing opens when no app fits.
+            a.press("v j v a 'zzqqzz return")
+            assert a.over == .With && a.matching().len() == 0
+            a.press("esc a return")
+            assert s.said() == "ouvre $d/docs/a.md $d/docs/b.md /Applications/Marked.app"
+            // An app named in the settings opens at once.
+            a.act("open_with", "PyCharm", 1)
+            assert s.said() == "ouvre $d/docs/a.md $d/docs/b.md PyCharm"
+        }
+    }
+}
+test "every screen at every size, and clicks on the keys" {
+    provide { std.sys.Host, bloodfinder.mac.Files } {
+        let s = stage()?
+        defer s.end()
+        provide { Now(s.out, s.stop, "${s.base}/trash"), Papers(s.clip, s.log) } {
+            let d = s.d.clone()
+            let sizes: Vec<(f64, f64)> = [(480.0, 320.0), (640.0, 900.0), (820.0, 500.0), (1180.0, 740.0), (3400.0, 1800.0)]
+            // The list, a mark, a preview, a graph, and all that lies over them.
+            for keys in ["j", "G v", "l l space", "tab", "a", "a 'zzqqzz", ":", "f 'a", "F 'b", "/ 'a", "r", "?", "g", "Cmd+Shift+T", "4 2"] {
+                let a = start(d)
+                a.press(keys)
+                for (w, h) in sizes {
+                    bloodfinder.view.fit(mut a, w, h)
+                    let drawn = bloodfinder.view.draw(a, w, h)
+                    assert !drawn.words().contains("?\n?")
+                    for c in drawn.cmds { assert c.x == c.x && c.y == c.y && c.w > 0.0 - 1.0e6 }
+                    // The keys never run into the small screen, which keeps its room.
+                    for p in bloodfinder.view.pads(a, w) { assert p.x + p.w < w - 250.0 }
+                }
+            }
+            let a = start(d)
+            for p in bloodfinder.view.pads(a, 1180.0) { if p.action == "open_with" { bloodfinder.view.click(mut a, p.x + 5.0, 740.0 - 60.0, 1, 1180.0, 740.0) } }
+            assert a.over == .With
+            // With something over the list, clicks do nothing.
+            bloodfinder.view.click(mut a, 400.0, 100.0, 1, 1180.0, 740.0)
+            assert a.over == .With
+            a.press("esc")
+            bloodfinder.view.click(mut a, 400.0, bloodfinder.view.HEAD + 5.0 + bloodfinder.view.ROW * 2.5, 1, 1180.0, 740.0)
+            assert a.focus() == "$d/z.txt"
+        }
+    }
+}
+
+test "the cursor goes around, one step at a time" {
+    provide { std.sys.Host, bloodfinder.mac.Files } {
+        let s = stage()?
+        defer s.end()
+        provide { Now(s.out, s.stop, "${s.base}/trash"), Papers(s.clip, s.log) } {
+            let d = s.d.clone()
+            let a = start(d)
+            a.press("up")
+            assert a.focus() == "$d/z.txt"
+            a.press("down")
+            assert a.focus() == "$d/docs"
+            // A count, a page or a selection stops at the end first.
+            a.press("9 j")
+            assert a.focus() == "$d/z.txt"
+            a.press("pagedown J")
+            assert a.focus() == "$d/z.txt"
+            a.press("j")
+            assert a.focus() == "$d/docs"
+            // The wheel never goes around.
+            a.event(.Scroll { by: 500.0 })
+            assert a.focus() == "$d/docs"
+            // Nor does an empty folder break.
+            a.press("/ 'zzz down up esc")
+            // Lists of choices too.
+            a.press(": up")
+            assert a.pick == a.commands().len() - 1
+            a.press("down")
+            assert a.pick == 0
+            a.press("pageup esc")
+        }
+    }
+}
+
+test "an app kept for a kind of file" {
+    provide { std.sys.Host, bloodfinder.mac.Files } {
+        let s = stage()?
+        defer s.end()
+        provide { Now(s.out, s.stop, "${s.base}/trash"), Papers(s.clip, s.log) } {
+            let d = s.d.clone()
+            put("$d/Applications/Bfwitness.app/x", "")?
+            let mine = "${s.base}/my.conf"
+            let text = "${std.sys.Fs.read_text("bloodfinder.conf")?}# the end\n"
+            put(mine, text)?
+            let a = App.new(text, mine, d, "$d/docs", true)
+            a.press("a 'bfwitness Cmd+return")
+            let kept = "$d/Applications/Bfwitness.app"
+            assert s.said() == "ouvre $d/docs/a.md $kept" && a.over == .Nothing && !a.bad
+            assert std.sys.Fs.read_text(mine)? == "${text}app = md, $kept\n"
+            // Return now uses it, for the other file too, and it comes first in the list.
+            a.press("j return")
+            assert s.said() == "ouvre $d/docs/b.md $kept"
+            a.press("a")
+            assert a.programs[0].path == kept && a.programs[0].rank == 0 && a.programs[1].rank == 1
+            // The same key drops it, and the settings are as before.
+            a.press("Cmd+return")
+            assert s.said() == "" && std.sys.Fs.read_text(mine)? == text
+            a.press("return")
+            assert s.said() == "ouvre $d/docs/b.md"
+            // A folder keeps no app, nor do files of several kinds.
+            a.press("a tab 'bfwitness Cmd+return")
+            assert a.bad && a.over == .With && s.said() == ""
+            a.press("esc h h")
+            // An app that is gone is said, not replaced in silence.
+            a.c.apps.insert("txt", "$d/Applications/Gone.app")
+            a.visit("$d/z.txt")
+            a.press("return")
+            assert a.bad && s.said() == ""
+            assert std.sys.Fs.list(s.base)?.len() == 3
+        }
+    }
+}

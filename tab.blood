@@ -1,0 +1,207 @@
+/// One folder on show: what's in it, in which order, where the cursor is, what is marked, and where
+/// it came from.
+namespace bloodfinder.tab
+
+pub struct Entry {
+    name: str
+    /// The name as it's compared.
+    fold: str
+    folder: bool
+    link: bool
+    size: u64
+    /// When it last changed, in nanoseconds since 1970.
+    ns: i64
+}
+
+pub fn Entry.new(name: str, folder: bool, link: bool, size: u64, ns: i64) -> Entry {
+    Entry { name: name.clone(), fold: bloodfinder.names.fold(name), folder, link, size, ns }
+}
+
+pub fn Entry.hidden(e: Entry) -> bool { e.name.starts_with(".") }
+
+@derive(Eq)
+pub struct Order { hidden: bool, folders_first: bool, sort: str }
+
+pub struct Tab {
+    dir: str
+    all: Vec<Entry>
+    /// What shows, as places in `all`.
+    shown: Vec<u64>
+    at: u64
+    filter: str
+    /// The names of the marked things.
+    marks: Set<str>
+    /// Where a run of marks began, and the marks from before it.
+    anchor: Option<u64>
+    base: Set<str>
+    back: Vec<str>
+    forward: Vec<str>
+    /// The thing under the cursor in each folder seen before.
+    spots: Map<str, str>
+    /// Why the folder can't be read.
+    error: str
+}
+
+pub fn Tab.new() -> Tab {
+    Tab { dir: "", all: [], shown: [], at: 0, filter: "", marks: Set.new(), anchor: .None, base: Set.new(), back: [], forward: [], spots: Map.new(), error: "" }
+}
+
+/// Puts what is in `dir` on show. In the same folder, the cursor and the marks stay on their things.
+pub fn Tab.load(mut t: Tab, dir: str, move all: Vec<Entry>, error: str, o: Order) {
+    let same = t.dir == dir
+    let name = t.name()
+    let at = t.at
+    if !same {
+        if !t.dir.is_empty() {
+            if !name.is_empty() { t.spots.insert(t.dir.clone(), name.clone()) }
+            // Coming back up lands on the folder one leaves.
+            if bloodfinder.names.within(t.dir, dir) {
+                let rest = t.dir[(if dir == "/" { 0 } else { dir.len() }) + 1..t.dir.len()].clone()
+                let first = rest.find("/") catch { NotFound { .. } => rest.len() }
+                t.spots.insert(dir.clone(), rest[0..first].clone())
+            }
+        }
+        t.filter = ""
+        t.marks = Set.new()
+        t.dir = dir.clone()
+    }
+    t.anchor = .None
+    t.all = all
+    t.shown = []
+    t.error = error.clone()
+    if same {
+        let kept: Set<str> = Set.new()
+        for e in t.all { if t.marks.contains(e.name) { let _ = kept.insert(e.name.clone()) } }
+        t.marks = kept
+    }
+    t.arrange(o)
+    // When what was under the cursor is gone, its neighbor takes its place.
+    let want = if same { name } else { t.spots.lookup(dir) ?? "" }
+    if !t.select(want) { t.at = if same { t.bound(at) } else { 0 } }
+}
+
+/// Orders and filters again, with the cursor on the same thing if it still shows.
+pub fn Tab.arrange(mut t: Tab, o: Order) {
+    let name = t.name()
+    let was = t.at
+    let q = bloodfinder.names.fold(t.filter)
+    let list: Vec<u64> = []
+    for i in 0..t.all.len() {
+        if t.all[i].hidden() && !o.hidden && !t.filter.starts_with(".") { continue }
+        if !q.is_empty() && !t.all[i].fold.contains(q) { continue }
+        list.push(i)
+    }
+    let all = t.all.clone()
+    list.sort_by { a, b => compare(all[a], all[b], o) }
+    t.shown = list
+    t.anchor = .None
+    if !t.select(name) { t.at = t.bound(was) }
+}
+
+priv fn compare(a: Entry, b: Entry, o: Order) -> Ordering {
+    if o.folders_first && a.folder != b.folder { return if a.folder { .Less } else { .Greater } }
+    // Big and new things come first.
+    let by = match o.sort {
+        "size" => b.size.cmp(a.size),
+        "date" => b.ns.cmp(a.ns),
+        "kind" => bloodfinder.names.ext(a.name).cmp(bloodfinder.names.ext(b.name)),
+        _ => Ordering.Equal,
+    }
+    if !(by is .Equal) { return by }
+    let names = bloodfinder.names.compare(a.fold, b.fold)
+    if names is .Equal { a.name.cmp(b.name) } else { names }
+}
+
+priv fn Tab.bound(t: Tab, i: u64) -> u64 { if t.shown.len() == 0 { 0 } else { std.num.min(i, t.shown.len() - 1) } }
+
+pub fn Tab.entry(t: Tab) -> Option<Entry> { if t.at < t.shown.len() { .Some(t.all[t.shown[t.at]].clone()) } else { .None } }
+
+pub fn Tab.name(t: Tab) -> str { if t.at < t.shown.len() { t.all[t.shown[t.at]].name.clone() } else { "" } }
+
+/// The path under the cursor; empty in an empty folder.
+pub fn Tab.path(t: Tab) -> str { if t.at < t.shown.len() { bloodfinder.names.join(t.dir, t.name()) } else { "" } }
+
+pub fn Tab.select(mut t: Tab, name: str) -> bool {
+    for i in 0..t.shown.len() {
+        if t.all[t.shown[i]].name == name {
+            t.at = i
+            return true
+        }
+    }
+    false
+}
+
+/// Moves the cursor by `n`. With `extend`, marks everything it passes.
+pub fn Tab.step(mut t: Tab, n: i64, extend: bool) {
+    if t.shown.len() == 0 { return }
+    let from = t.at
+    t.at = std.num.clamp(t.at.to_i64() + n, 0, t.shown.len().to_i64() - 1).to_u64()
+    if !extend {
+        t.anchor = .None
+        return
+    }
+    if t.anchor is .None {
+        t.anchor = .Some(from)
+        t.base = t.marks.clone()
+    }
+    let start = t.anchor ?? from
+    t.marks = t.base.clone()
+    for i in std.num.min(start, t.at)..std.num.max(start, t.at) + 1 { let _ = t.marks.insert(t.all[t.shown[i]].name.clone()) }
+}
+
+/// Moves the cursor as `step` does, but from the last line on to the first, and back.
+pub fn Tab.walk(mut t: Tab, n: i64) {
+    let from = t.at
+    t.step(n, false)
+    if t.at == from && t.shown.len() > 0 { t.at = if n > 0 { 0 } else { t.shown.len() - 1 } }
+}
+
+pub fn Tab.mark(mut t: Tab) {
+    let name = t.name()
+    if name.is_empty() { return }
+    // What gets extended next starts here.
+    t.anchor = .None
+    if !t.marks.remove(name) { let _ = t.marks.insert(name) }
+}
+
+pub fn Tab.mark_all(mut t: Tab) { for i in t.shown { let _ = t.marks.insert(t.all[i].name.clone()) } }
+
+pub fn Tab.invert(mut t: Tab) {
+    for i in t.shown {
+        let name = t.all[i].name.clone()
+        if !t.marks.remove(name) { let _ = t.marks.insert(name) }
+    }
+}
+
+pub fn Tab.clear(mut t: Tab) {
+    t.marks = Set.new()
+    t.anchor = .None
+}
+
+/// The paths that a command acts on: what is marked, else what is under the cursor. Marked things that
+/// a filter hides don't count, since nobody sees them.
+pub fn Tab.targets(t: Tab) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in t.shown { if t.marks.contains(t.all[i].name) { out.push(bloodfinder.names.join(t.dir, t.all[i].name)) } }
+    if out.len() == 0 && t.at < t.shown.len() { out.push(t.path()) }
+    out
+}
+
+/// Notes that the folder is being left for `to`, for `back`.
+pub fn Tab.leave(mut t: Tab, to: str) {
+    if t.dir.is_empty() || t.dir == to { return }
+    t.back.push(t.dir.clone())
+    t.forward.clear()
+}
+
+pub fn Tab.go_back(mut t: Tab) -> Option<str> {
+    let .Some(d) = t.back.try_pop() else { return .None }
+    t.forward.push(t.dir.clone())
+    .Some(d)
+}
+
+pub fn Tab.go_forward(mut t: Tab) -> Option<str> {
+    let .Some(d) = t.forward.try_pop() else { return .None }
+    t.back.push(t.dir.clone())
+    .Some(d)
+}

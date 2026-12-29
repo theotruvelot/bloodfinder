@@ -1,0 +1,85 @@
+/// The apps of this Mac, for opening something with one of them.
+namespace bloodfinder.programs
+
+pub struct Program {
+    path: str
+    /// Its name in the user's language, and that name folded along with the one on disk.
+    name: str
+    fold: str
+    /// 0 for the app that macOS would pick, 1 for one that says it can open this, 2 for any other.
+    rank: u64
+}
+
+/// The apps in the usual folders, and in the folders just under them.
+pub fn installed(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let tops: Vec<str> = ["/Applications", "$home/Applications", "/System/Applications", "/System/Cryptexes/App/System/Applications"]
+    for top in tops {
+        for path in inside(top) {
+            if bloodfinder.names.ext(path) == "app" {
+                out.push(path.clone())
+                continue
+            }
+            for p in inside(path) { if bloodfinder.names.ext(p) == "app" { out.push(p.clone()) } }
+        }
+    }
+    out
+}
+
+/// What is in a folder; nothing for a file, or for a folder that can't be read.
+priv fn inside(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    let list = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return out }
+    for e in list { if !e.name.starts_with(".") { out.push(bloodfinder.names.join(dir, e.name)) } }
+    out
+}
+
+/// Every app once: the ones that say they can open `path` first, then the others by name.
+/// Every app, the best for `path` first. `chosen` is the one the settings name for it, if any.
+pub fn all(path: str, home: str, chosen: str) -> Vec<Program> needs { std.sys.Fs, bloodfinder.desk.Desk } {
+    let out: Vec<Program> = []
+    let seen: Set<str> = Set.new()
+    let able = bloodfinder.desk.Desk.openers(path)
+    for i in 0..able.len() { add(mut out, mut seen, able[i], if i == 0 { 0 } else { 1 }) }
+    // An alias that Finder left there has the name of an app and isn't one.
+    for p in installed(home) { if bloodfinder.app.is_folder(p) { add(mut out, mut seen, p, 2) } }
+    let mine = out.len()
+    for i in 0..out.len() { if mine == out.len() && !chosen.is_empty() && out[i].called(chosen) { mine = i } }
+    if mine < out.len() {
+        for i in 0..out.len() { if out[i].rank == 0 { out[i].rank = 1 } }
+        out[mine].rank = 0
+    }
+    out.sort_by { x, y => match x.rank.cmp(y.rank) { .Equal => bloodfinder.names.compare(x.name, y.name), o => o } }
+    out
+}
+
+/// Whether the settings' `app`, a path or a name, is this one.
+pub fn Program.called(p: Program, app: str) -> bool {
+    if app.starts_with("/") { return p.path == app }
+    let q = bloodfinder.names.fold(app)
+    bloodfinder.names.fold(p.name) == q || bloodfinder.names.fold(bloodfinder.names.stem(bloodfinder.names.leaf(p.path))) == q
+}
+
+priv fn add(mut out: Vec<Program>, mut seen: Set<str>, path: str, rank: u64) needs { bloodfinder.desk.Desk } {
+    if !seen.insert(path.clone()) { return }
+    let file = bloodfinder.names.stem(bloodfinder.names.leaf(path))
+    let name = bloodfinder.desk.Desk.app_name(path)
+    let name = if name.is_empty() { file.clone() } else if name.ends_with(".app") { bloodfinder.names.stem(name) } else { name }
+    let fold = bloodfinder.names.fold(if name == file { name.clone() } else { "$name $file" })
+    out.push(Program { path: path.clone(), name, fold, rank })
+}
+
+/// The apps that fit what is typed, best first.
+pub fn matching(all: [Program], typed: str) -> Vec<Program> {
+    let out: Vec<Program> = []
+    let scores: Map<str, i64> = Map.new()
+    let q = bloodfinder.names.fold(typed)
+    for p in all {
+        let .Some(s) = bloodfinder.fuzzy.score(q, p.fold) else { continue }
+        // Between two that fit as well, the one that knows this kind of file.
+        scores.insert(p.path.clone(), if q.trim().is_empty() { 0 } else { s * 4 + (2 - p.rank.to_i64()) * 12 })
+        out.push(p.clone())
+    }
+    out.sort_by { x, y => (scores.lookup(y.path) ?? 0).cmp(scores.lookup(x.path) ?? 0) }
+    out
+}

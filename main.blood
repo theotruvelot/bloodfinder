@@ -1,0 +1,196 @@
+/// The `bloodfinder` program.
+namespace bloodfinder
+
+const USAGE: str = """
+bloodfinder: a file manager for the keyboard
+
+  bloodfinder [FOLDER]   open the app
+  bloodfinder mcp        serve an agent over MCP, on standard input and output
+  bloodfinder check      read the settings and say what's wrong with them
+  bloodfinder quit       ask the app that runs to quit; it refuses while it changes files
+"""
+
+bundle Machine = { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Unix }
+
+fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "/" }
+
+fn settings_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODFINDER_CONFIG") is .Some(p) { return p.clone() }
+    bloodfinder.names.join(home(), ".config/bloodfinder/bloodfinder.conf")
+}
+
+/// Where the app keeps what it must remember.
+fn state_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("BLOODFINDER_STATE") is .Some(p) { return p.clone() }
+    bloodfinder.names.join(home(), "Library/Application Support/bloodfinder")
+}
+
+/// The user's settings, or the ones that come with the app.
+fn settings() -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let mine = settings_path()
+    if bloodfinder.app.exists(mine) { return (mine, std.sys.Fs.read_text(mine) catch { _ => "" }) }
+    let me = std.sys.Process.self_path() catch { std.sys.IoError { .. } => "" }
+    let shipped = bloodfinder.names.join(bloodfinder.names.parent(bloodfinder.names.parent(me)), "Resources/bloodfinder.conf")
+    (shipped, std.sys.Fs.read_text(shipped) catch { _ => "" })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Unix.Live, std.os.Libc } {
+        let args = std.os.args()
+        let verb = if args.len() == 0 { "" } else { args[0].clone() }
+        match verb {
+            "mcp" => mcp_server(),
+            "check" => check(),
+            "quit" => quit(),
+            "help" | "--help" | "-h" => {
+                std.sys.Stdio.eprintln(USAGE)
+                0
+            },
+            // Finder and `open` may add arguments of their own.
+            _ => provide { bloodfinder.mac.Mac, bloodfinder.mac.Files, objc.Runtime, objc.DarwinAutoreleasePool, std.tasks.PoolTasks, Bell } { run(if verb.starts_with("-") { "" } else { verb }) },
+        }
+    }
+}
+
+fn mcp_server() -> u8 needs { Machine } {
+    let (_, text) = settings()
+    let c = bloodfinder.config.parse(text)
+    if !c.mcp {
+        std.sys.Stdio.eprintln("bloodfinder mcp: turned off by `mcp = false` in ${settings_path()}")
+        return 1
+    }
+    bloodfinder.tools.serve(bloodfinder.tools.Place { root: bloodfinder.names.absolute(c.mcp_root, home(), home()), home: home(), socket: bloodfinder.names.join(state_path(), "agent.sock"), ignore: c.ignore.clone() })
+}
+
+fn check() -> u8 needs { Machine } {
+    let (path, text) = settings()
+    let c = bloodfinder.config.parse(text)
+    std.sys.Stdio.eprintln("$path: ${c.binds.len()} shortcuts")
+    for e in c.errors { std.sys.Stdio.eprintln("error: $e") }
+    if c.errors.len() == 0 { 0 } else { 1 }
+}
+
+fn quit() -> u8 needs { Machine } {
+    let said = bloodfinder.door.ask(bloodfinder.names.join(state_path(), "agent.sock"), "{\"tool\":\"quit\"}")
+    // No answer: it isn't running, or it's already gone.
+    if said.is_empty() { return 0 }
+    let a = try { std.json.decode<bloodfinder.agent.Answer>(said)? } catch { std.json.Bad { .. } => return 1 }
+    if a.ok { return 0 }
+    std.sys.Stdio.eprintln(a.text)
+    1
+}
+
+/// Posts an event to the window's loop, from any thread.
+pub layer Bell: bloodfinder.disk.Wake needs { bloodfinder.mac.Files } {
+    fn wake() {
+        bloodfinder.mac.far_pool() {
+            if bloodfinder.mac.Files.other_event(bloodfinder.mac.Files.event_class(), 15, objc.CgPoint.new(0.0, 0.0), 0, 0.0, 0, .None, 0, 0, 0) is .Some(e) {
+                bloodfinder.mac.Files.post(bloodfinder.mac.Files.shared(bloodfinder.mac.Files.app_class()), e, false)
+            }
+        }
+    }
+}
+
+fn run(folder: str) -> u8 needs { Machine, bloodfinder.mac.Mac, bloodfinder.mac.Files, objc.AutoreleasePool, bloodfinder.disk.Wake, std.tasks.Tasks } {
+    let state = state_path()
+    std.sys.Fs.make_dir_all(state) catch { std.sys.IoError { .. } => {} }
+    let (path, text) = settings()
+    let start = if folder.is_empty() { home() } else { bloodfinder.names.absolute(folder, std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => home() }, home()) }
+    let lines = bloodfinder.disk.lines()
+    let door = bloodfinder.door.door()
+    // Looking at a folder must never bring its files down from iCloud. Copying one may.
+    let _ = bloodfinder.mac.Files.io_policy(3, 0, 1)
+    let w = bloodfinder.window.open(1180.0, 740.0)
+    let app = w.app
+    let window = w.window
+    scope {
+        let worker = fork {
+            let _ = bloodfinder.mac.Files.io_policy(3, 1, 2)
+            bloodfinder.disk.work(lines, "")
+        }
+        let pictures = fork { bloodfinder.disk.develop(lines) }
+        let agents = fork { answer(door, bloodfinder.names.join(state, "agent.sock")) }
+        provide { bloodfinder.disk.Threads(lines), bloodfinder.desk.Real(app, window, door) } { live(mut w, door, path, text, start, state) }
+        if door.mine.load(.Acquire) { std.sys.Fs.remove(bloodfinder.names.join(state, "agent.sock")) catch { std.sys.IoError { .. } => {} } }
+        // Nothing is being written, since the app doesn't quit during a change. Waiting for a slow
+        // picture would only keep it in the Dock.
+        std.sys.Process.exit(0)
+        lines.close()
+        worker.join_ok()
+        pictures.join_ok()
+        agents.cancel()
+    }
+    lines.free()
+    door.free()
+    0
+}
+
+fn answer(d: bloodfinder.door.Door, path: str) needs { std.sys.Unix, std.sys.Net, std.sys.Fs, bloodfinder.disk.Wake, std.tasks.Tasks } {
+    if move bloodfinder.door.listen(path) is .Some(listener) {
+        d.mine.store(true, .Release)
+        scope {
+            let porters = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for n in 0..bloodfinder.door.PORTERS { porters.push_linear(fork { bloodfinder.door.porter(d, listener, n) }) }
+            porters.drain_with(|move t| { t.join_ok() })
+        }
+        std.sys.Net.close_quiet(move listener)
+    }
+}
+
+/// The window's loop: keys in, a new picture out, and short slices of work between them.
+fn live(mut w: bloodfinder.window.Window, d: bloodfinder.door.Door, conf: str, text: str, start: str, state: str) needs { bloodfinder.app.World, std.sys.Env, bloodfinder.mac.Mac, objc.AutoreleasePool } {
+    let toured = bloodfinder.names.join(state, "toured")
+    let known = bloodfinder.app.exists(toured)
+    let a = bloodfinder.app.App.new(text, conf, home(), start, known)
+    let p = bloodfinder.paint.Painter.new()
+    let looked = std.perf.now_ns()
+    let dirty = true
+    while !a.quit {
+        objc.with_autorelease_pool() {
+            for e in w.next(if dirty || a.busy() { 0 } else { 1000 }, a.typing()) {
+                dirty = true
+                if e is .Click { x, y, count } { bloodfinder.view.click(mut a, x, y, count, w.w, w.h) } else { a.event(e) }
+                // The close button took the window away, but a change is running.
+                if e is .Quit { if !a.quit { w.reopen() } }
+            }
+            while d.calls.try_recv().ok() is .Some(c) {
+                dirty = true
+                match c {
+                    .Asked { id, text } => a.request(id, text),
+                    .Gone { id } => a.gone(id),
+                }
+            }
+            dirty = a.work() || dirty
+            while bloodfinder.disk.Disk.pictured() is .Some(got) {
+                dirty = true
+                if got.image is .Some(i) { p.keep(got.path, i) } else if a.peek.path == got.path {
+                    a.peek.picture = false
+                    a.peek.error = "macOS ne sait pas afficher cette image"
+                }
+            }
+            if std.perf.now_ns() - looked > 1000000000 && w.seen() {
+                a.check()
+                looked = std.perf.now_ns()
+                // The clock of `check` may have changed anything, and drawing costs little.
+                dirty = dirty || a.stale
+            }
+            if a.toured && !known {
+                known = true
+                std.sys.Fs.write(toured, []) catch { std.sys.IoError { .. } => {} }
+            }
+            dirty = w.measure() || dirty
+            if dirty && !a.quit {
+                dirty = false
+                if a.stale {
+                    a.stale = false
+                    p.forget()
+                }
+                a.look()
+                bloodfinder.view.fit(mut a, w.w, w.h)
+                p.resize(w.w, w.h, w.scale)
+                p.draw(bloodfinder.view.draw(a, w.w, w.h))
+                w.show(p)
+            }
+        }
+    }
+}

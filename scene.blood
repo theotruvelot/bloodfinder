@@ -1,0 +1,98 @@
+/// What to draw, as a list that the macOS side draws in order. The origin is at the top left.
+namespace bloodfinder.scene
+
+pub const RECT: u32 = 1
+pub const STROKE: u32 = 2
+pub const TEXT: u32 = 3
+pub const LINE: u32 = 4
+pub const DOT: u32 = 5
+pub const ICON: u32 = 6
+pub const IMAGE: u32 = 7
+pub const CLIP: u32 = 8
+pub const UNCLIP: u32 = 9
+pub const INPUT: u32 = 10
+
+pub const BOLD: u32 = 1
+pub const MONO: u32 = 2
+pub const RIGHT: u32 = 4
+pub const CENTER: u32 = 8
+/// Cuts text that is too long in the middle, so the extension stays; the end goes otherwise.
+pub const MIDDLE: u32 = 16
+pub const WRAP: u32 = 32
+pub const THIN: u32 = 64
+
+/// `a` is a radius, a thickness or a text size; `b` and `c` are the caret and the selection's other end.
+@repr(C) @derive(Copy)
+pub struct Cmd {
+    op: u32
+    color: u32 = 0
+    flags: u32 = 0
+    at: u32 = 0
+    len: u32 = 0
+    b: u32 = 0
+    c: u32 = 0
+    pad: u32 = 0
+    x: f64 = 0.0
+    y: f64 = 0.0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    a: f64 = 0.0
+}
+
+pub struct Scene { cmds: Vec<Cmd>, text: Vec<u8> }
+
+pub fn Scene.new() -> Scene { Scene { cmds: [], text: [] } }
+
+pub fn Scene.rect(mut s: Scene, x: f64, y: f64, w: f64, h: f64, radius: f64, color: u32) { s.cmds.push(Cmd { op: RECT, color, x, y, w, h, a: radius }) }
+pub fn Scene.stroke(mut s: Scene, x: f64, y: f64, w: f64, h: f64, radius: f64, color: u32) { s.cmds.push(Cmd { op: STROKE, color, x, y, w, h, a: radius }) }
+pub fn Scene.line(mut s: Scene, x: f64, y: f64, x2: f64, y2: f64, thick: f64, color: u32) { s.cmds.push(Cmd { op: LINE, color, x, y, w: x2, h: y2, a: thick }) }
+pub fn Scene.dot(mut s: Scene, x: f64, y: f64, r: f64, color: u32) { s.cmds.push(Cmd { op: DOT, color, x, y, a: r }) }
+pub fn Scene.clip(mut s: Scene, x: f64, y: f64, w: f64, h: f64) { s.cmds.push(Cmd { op: CLIP, x, y, w, h }) }
+pub fn Scene.unclip(mut s: Scene) { s.cmds.push(Cmd { op: UNCLIP }) }
+
+priv fn Scene.keep(mut s: Scene, t: str) -> (u32, u32) {
+    let at = s.text.len().to_u32()
+    s.text.push_bytes(t)
+    (at, t.len().to_u32())
+}
+
+/// One line of text whose box starts at `y` and is `size * 1.4` high.
+pub fn Scene.text(mut s: Scene, t: str, x: f64, y: f64, w: f64, size: f64, flags: u32, color: u32) {
+    if t.is_empty() || w <= 0.0 { return }
+    let k = s.keep(t)
+    s.cmds.push(Cmd { op: TEXT, color, flags, at: k.0, len: k.1, x, y, w, h: size * 1.4, a: size })
+}
+
+/// Text on several lines, in a box `h` high.
+pub fn Scene.block(mut s: Scene, t: str, x: f64, y: f64, w: f64, h: f64, size: f64, flags: u32, color: u32) {
+    if t.is_empty() || w <= 0.0 { return }
+    let k = s.keep(t)
+    s.cmds.push(Cmd { op: TEXT, color, flags: flags | WRAP, at: k.0, len: k.1, x, y, w, h, a: size })
+}
+
+pub fn Scene.icon(mut s: Scene, path: str, x: f64, y: f64, size: f64) {
+    let k = s.keep(path)
+    s.cmds.push(Cmd { op: ICON, at: k.0, len: k.1, x, y, w: size, h: size })
+}
+
+/// A picture of what's in a file, fitted in the box.
+pub fn Scene.image(mut s: Scene, path: str, x: f64, y: f64, w: f64, h: f64) {
+    let k = s.keep(path)
+    s.cmds.push(Cmd { op: IMAGE, at: k.0, len: k.1, x, y, w, h })
+}
+
+pub fn Scene.input(mut s: Scene, f: bloodfinder.field.Field, x: f64, y: f64, w: f64, size: f64, color: u32) {
+    let k = s.keep(f.text)
+    s.cmds.push(Cmd { op: INPUT, color, at: k.0, len: k.1, b: f.caret.to_u32(), c: f.from.to_u32(), x, y, w, h: size * 1.4, a: size })
+}
+
+/// Every text of the scene, one a line, for tests.
+pub fn Scene.words(s: Scene) -> str {
+    let out = ""
+    for c in s.cmds {
+        if c.op != TEXT && c.op != INPUT { continue }
+        out.push(std.text.from_utf8_slice(s.text[c.at.to_u64()..(c.at + c.len).to_u64()]) ?? "?")
+        out.push("\n")
+    }
+    out
+}

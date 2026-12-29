@@ -1,0 +1,35 @@
+namespace bloodfinder.fuzzy
+
+priv fn points(q: str, p: str) -> i64 { score(q, p) ?? 0 - 9999 }
+
+test "letters match in order only" {
+    assert score("abc", "a_b_c") is .Some(_) && score("cba", "a_b_c") is .None && score("", "x") is .Some(_)
+}
+
+test "the file's name counts more than its folders" {
+    assert points("main", "src/main.blood") > points("main", "main/src/x.blood")
+}
+
+test "whole words and starts win" {
+    assert points("app", "app.blood") > points("app", "wrapper.blood")
+    assert points("wt", "world_tests.blood") > points("wt", "swat.blood")
+}
+
+test "words in any order" {
+    assert score("tests world", "world_tests.blood") is .Some(_) && score("zzz world", "world.blood") is .None
+}
+
+test "what matches holds every letter" (seed: u64, mut random: std.Tape) {
+    let abc: Vec<str> = ["a", "b", "/", ".", " "]
+    let q = ""
+    for _ in 0..random.pick(5) { q.push(abc[random.pick(5)]) }
+    let p = ""
+    for _ in 0..random.pick(14) { p.push(abc[random.pick(4)]) }
+    let all = true
+    for w in q.split(" ") {
+        let at: u64 = 0
+        for i in 0..p.len() { if at < w.len() && p.byte(i) == w.byte(at) { at += 1 } }
+        if at < w.len() { all = false }
+    }
+    assert (score(q, p) is .Some(_)) == all
+}

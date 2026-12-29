@@ -1,0 +1,59 @@
+namespace bloodfinder.graph
+
+fn some(mut random: std.Tape) -> Graph {
+    let g = Graph.new("/top")
+    for i in 0..1 + random.pick(30) {
+        let up = random.pick(g.nodes.len())
+        while !g.nodes[up].folder { up = g.nodes[up].up }
+        let _ = g.add(up, "n$i", random.pick(3) == 0, 1)
+    }
+    g
+}
+
+test "a map settles, with every point apart from the others" (seed: u64, mut random: std.Tape) {
+    let g = some(mut random)
+    g.spread()
+    let n: u64 = 0
+    while g.settle() { n += 1 }
+    assert n < 400
+    for i in 0..g.nodes.len() {
+        for j in i + 1..g.nodes.len() {
+            let dx = g.nodes[i].x - g.nodes[j].x
+            let dy = g.nodes[i].y - g.nodes[j].y
+            assert dx * dx + dy * dy > 25.0
+        }
+    }
+}
+
+test "the arrows reach every point" (seed: u64, mut random: std.Tape) {
+    let g = some(mut random)
+    g.spread()
+    while g.settle() {}
+    let seen: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < seen.len() {
+        for d in 0u64..4 {
+            g.sel = seen[at]
+            let a: f64 = if d == 0 { 1.0 } else if d == 1 { 0.0 - 1.0 } else { 0.0 }
+            let b: f64 = if d == 2 { 1.0 } else if d == 3 { 0.0 - 1.0 } else { 0.0 }
+            if g.go(a, b) && !seen.contains(g.sel) { seen.push(g.sel) }
+        }
+        for back in [true, false] {
+            g.sel = seen[at]
+            let of = seen[at]
+            for _ in 0..g.near(of).len() { if g.neighbor(of, back) && !seen.contains(g.sel) { seen.push(g.sel) } }
+        }
+        at += 1
+    }
+    assert seen.len() == g.nodes.len()
+}
+
+test "links count once, and the map stops when full" {
+    let g = Graph.new("/t")
+    assert g.add(0, "a.md", false, 1) && g.add(0, "b.md", false, 1)
+    let ix = bloodfinder.links.index(g.paths())
+    g.read(ix, 1, "[x](b.md) and [y](b.md) and [self](a.md)")
+    assert g.nodes[1].links == 1 && g.nodes[2].links == 1 && g.near(1) == [2]
+    for i in 0..MOST { let _ = g.add(0, "c$i", false, 1) }
+    assert g.nodes.len() == MOST && g.skipped == 3
+}

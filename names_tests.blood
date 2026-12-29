@@ -1,0 +1,70 @@
+namespace bloodfinder.names
+
+test "paths split and join" {
+    assert leaf("/a/b.txt") == "b.txt" && parent("/a/b.txt") == "/a" && parent("/a") == "/" && parent("/") == "/"
+    assert join("/", "a") == "/a" && join("/a", "b") == "/a/b"
+    assert within("/a/b", "/a") && within("/a", "/a") && !within("/ab", "/a") && within("/x", "/")
+}
+
+test "extensions" {
+    assert ext("a.TXT") == "txt" && ext(".zshrc") == "" && ext("a.") == "" && ext("a.tar.gz") == "gz"
+    assert stem("photo.jpg") == "photo" && stem(".zshrc") == ".zshrc"
+}
+
+test "a free name gets a number, before the extension of a file but not of a folder" {
+    let used: Vec<str> = ["a.txt", "a 2.txt", "v1.2"]
+    assert free("a.txt", false, { n => used.contains(n) }) == "a 3.txt"
+    assert free("v1.2", true, { n => used.contains(n) }) == "v1.2 2"
+    assert free("b", false, { n => used.contains(n) }) == "b"
+}
+
+test "names that can't be" {
+    for bad in ["", " ", ".", "..", "a/b", "a\nb"] { assert wrong(bad) is .Some(_) }
+    for good in ["a", ".env", "été 2026.md", "a:b"] { assert wrong(good) is .None }
+}
+
+test "folding ignores case and both kinds of accents" {
+    assert fold("Été") == "ete" && fold("E\u{301}te\u{301}") == "ete" && fold("Ça œuvre") == "ca oeuvre"
+}
+
+test "numbers compare as numbers" {
+    let v: Vec<str> = ["photo 10", "photo 2", "photo 02b", "a", "photo"]
+    v.sort_by { a, b => compare(a, b) }
+    assert v == ["a", "photo", "photo 2", "photo 02b", "photo 10"]
+}
+
+test "comparing is an order" (seed: u64, mut random: std.Tape) {
+    let abc: Vec<str> = ["a", "b", "0", "1", "9", " "]
+    let make: Vec<str> = []
+    for _ in 0..3 {
+        let s = ""
+        for _ in 0..random.pick(6) { s.push(abc[random.pick(6)]) }
+        make.push(s)
+    }
+    let ab = compare(make[0], make[1])
+    let ba = compare(make[1], make[0])
+    assert (ab is .Less) == (ba is .Greater) && (ab is .Equal) == (ba is .Equal)
+    if compare(make[0], make[1]) is .Less && compare(make[1], make[2]) is .Less { assert compare(make[0], make[2]) is .Less }
+}
+
+test "a name can't pretend to be another one" {
+    assert clean("a\nb") == "a�b" && clean("photo\u{202e}gpj.exe") == "photo�gpj.exe" && clean("été 👩‍💻") == "été 👩‍💻"
+}
+
+test "sizes" {
+    assert size(0) == "0 o" && size(999) == "999 o" && size(1000) == "1 ko" && size(1500) == "1,5 ko"
+    assert size(999999) == "1 Mo" && size(12345678) == "12 Mo" && size(1200000000) == "1,2 Go"
+}
+
+test "typed paths" {
+    assert absolute("~/x", "/d", "/h") == "/h/x" && absolute("../b", "/a/c", "/h") == "/a/b"
+    assert absolute("/../..", "/d", "/h") == "/" && absolute("a//b/.", "/d", "/h") == "/d/a/b"
+    assert short("/h/x", "/h") == "~/x" && short("/hx", "/h") == "/hx" && short("/h", "/h") == "~"
+}
+
+test "dates, in local time" {
+    assert date(0, 0) == "01/01/1970 00:00"
+    // 2024-02-29 23:30:00 UTC, an hour later in Paris.
+    assert date(1709249400000000000, 3600) == "01/03/2024 00:30"
+    assert date(-1000000000, 0) == "31/12/1969 23:59"
+}

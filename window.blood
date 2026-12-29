@@ -1,0 +1,220 @@
+/// The window and the keyboard. Blood asks macOS for each event itself, so there's no view class: the
+/// window holds one layer, and the layer shows the picture that `paint` draws.
+namespace bloodfinder.window
+
+pub struct Window {
+    app: bloodfinder.mac.Obj
+    window: bloodfinder.mac.Obj
+    view: bloodfinder.mac.Obj
+    layer: bloodfinder.mac.Obj
+    mode: bloodfinder.mac.Obj
+    w: f64
+    h: f64
+    scale: f64
+    /// The accent typed so far, waiting for its letter.
+    dead: u32
+}
+
+@derive(Eq, Show)
+pub enum Event {
+    /// A key by the name that the settings use.
+    Key { chord: str }
+    /// Text typed in a field.
+    Type { text: str }
+    Click { x: f64, y: f64, count: i64 }
+    Scroll { by: f64 }
+    Quit
+}
+
+const SHIFT: u64 = 1 << 17
+const CONTROL: u64 = 1 << 18
+const OPTION: u64 = 1 << 19
+const COMMAND: u64 = 1 << 20
+const CAPS: u64 = 1 << 16
+const STYLE: u64 = 32783
+const VISIBLE: u64 = 2
+
+fn quit_item(menu: bloodfinder.mac.Obj, title: str, action: std.ffi.CStr, key: str) needs { bloodfinder.mac.Mac } {
+    let made = bloodfinder.mac.Mac.init_item(bloodfinder.mac.Mac.alloc(bloodfinder.mac.Mac.item_class()), bloodfinder.mac.text(title), bloodfinder.mac.Mac.selector(action), bloodfinder.mac.text(key))
+    bloodfinder.mac.Mac.add_item(menu, bloodfinder.mac.Mac.autorelease(made))
+}
+
+pub fn open(w: f64, h: f64) -> Window needs { bloodfinder.mac.Mac } {
+    let app = bloodfinder.mac.Mac.shared(bloodfinder.mac.Mac.app_class())
+    let _ = bloodfinder.mac.Mac.set_policy(app, 0)
+    if bloodfinder.mac.Mac.subclass(bloodfinder.mac.Mac.object_class(), c"BloodfinderDelegate", 0) is .Some(class) {
+        let _ = bloodfinder.mac.Mac.add_method(class, bloodfinder.mac.Mac.selector(c"applicationShouldTerminate:"), bloodfinder.mac.Mac.should_quit(), c"Q@:@")
+        bloodfinder.mac.Mac.register(class)
+        bloodfinder.mac.Mac.set_delegate(app, bloodfinder.mac.Mac.make(class))
+    }
+    let bar = bloodfinder.mac.Mac.make(bloodfinder.mac.Mac.menu_class())
+    let holder = bloodfinder.mac.Mac.make(bloodfinder.mac.Mac.item_class())
+    let menu = bloodfinder.mac.Mac.make(bloodfinder.mac.Mac.menu_class())
+    quit_item(menu, "Quitter bloodfinder", c"terminate:", "q")
+    bloodfinder.mac.Mac.set_submenu(holder, menu)
+    bloodfinder.mac.Mac.add_item(bar, holder)
+    bloodfinder.mac.Mac.set_menu(app, bar)
+    bloodfinder.mac.Mac.finish_launching(app)
+
+    let window = bloodfinder.mac.Mac.init_window(bloodfinder.mac.Mac.alloc(bloodfinder.mac.Mac.window_class()), objc.CgRect.new(0.0, 0.0, w, h), STYLE, 2, false)
+    bloodfinder.mac.Mac.set_released_when_closed(window, false)
+    bloodfinder.mac.Mac.set_title(window, bloodfinder.mac.text("bloodfinder"))
+    bloodfinder.mac.Mac.set_clear_titlebar(window, true)
+    bloodfinder.mac.Mac.set_title_visibility(window, 1)
+    bloodfinder.mac.Mac.set_min_size(window, objc.CgSize.new(480.0, 320.0))
+    bloodfinder.mac.Mac.set_appearance(window, bloodfinder.mac.Mac.appearance(bloodfinder.mac.Mac.appearance_class(), bloodfinder.mac.text("NSAppearanceNameAqua")))
+    let layer = bloodfinder.mac.Mac.make(bloodfinder.mac.Mac.layer_class())
+    bloodfinder.mac.Mac.set_gravity(layer, bloodfinder.mac.text("topLeft"))
+    let back = bloodfinder.mac.Mac.gray_color(0.88, 1.0)
+    bloodfinder.mac.Mac.set_background(layer, back)
+    bloodfinder.mac.Mac.drop(back)
+    let view = bloodfinder.mac.Mac.content(window)
+    bloodfinder.mac.Mac.set_layer(view, layer)
+    bloodfinder.mac.Mac.set_wants_layer(view, true)
+    bloodfinder.mac.Mac.center(window)
+    let _ = bloodfinder.mac.Mac.set_autosave(window, bloodfinder.mac.text("main"))
+    bloodfinder.mac.Mac.show(window, .None)
+    bloodfinder.mac.Mac.activate(app, true)
+    let out = Window { app, window, view, layer, mode: bloodfinder.mac.Mac.retain(bloodfinder.mac.text("kCFRunLoopDefaultMode")), w, h, scale: 2.0, dead: 0 }
+    let _ = out.measure()
+    out
+}
+
+/// Reads the window's size again. Returns whether it changed.
+pub fn Window.measure(mut w: Window) -> bool needs { bloodfinder.mac.Mac } {
+    let size = bloodfinder.mac.Mac.frame(w.view).size
+    let scale = bloodfinder.mac.Mac.scale(w.window)
+    if size.width == w.w && size.height == w.h && scale == w.scale { return false }
+    w.w = size.width
+    w.h = size.height
+    w.scale = scale
+    true
+}
+
+/// Whether anyone can see the window.
+pub fn Window.seen(w: Window) -> bool needs { bloodfinder.mac.Mac } { bloodfinder.mac.Mac.occlusion(w.window) & VISIBLE != 0 }
+
+fn Window.closed(w: Window) -> bool needs { bloodfinder.mac.Mac } {
+    !bloodfinder.mac.Mac.visible(w.window) && !bloodfinder.mac.Mac.miniaturized(w.window) && !bloodfinder.mac.Mac.hidden(w.app)
+}
+
+/// Shows the window again after its close button, when the app must stay.
+pub fn Window.reopen(w: Window) needs { bloodfinder.mac.Mac } { bloodfinder.mac.Mac.show(w.window, .None) }
+
+/// Shows what the painter drew.
+pub fn Window.show(w: Window, p: bloodfinder.paint.Painter) needs { bloodfinder.mac.Mac } {
+    let .Some(canvas) = p.canvas else { return }
+    let .Some(image) = bloodfinder.mac.Mac.snapshot(canvas) else { return }
+    defer bloodfinder.mac.Mac.drop(image)
+    let t = bloodfinder.mac.Mac.transaction()
+    bloodfinder.mac.Mac.begin(t)
+    bloodfinder.mac.Mac.disable_actions(t, true)
+    bloodfinder.mac.Mac.set_contents_scale(w.layer, w.scale)
+    bloodfinder.mac.Mac.set_contents(w.layer, image)
+    bloodfinder.mac.Mac.commit(t)
+}
+
+/// Waits up to `ms` for something to happen, then takes everything that did. `typing` is whether keys
+/// make text. Call it inside an autorelease pool.
+pub fn Window.next(mut w: Window, ms: i64, typing: bool) -> Vec<Event> needs { bloodfinder.mac.Mac } {
+    let out: Vec<Event> = []
+    let until: Option<bloodfinder.mac.Obj> = if ms <= 0 { .None } else { .Some(bloodfinder.mac.Mac.date_in(bloodfinder.mac.Mac.date_class(), ms.to_f64() / 1000.0)) }
+    if !typing { w.dead = 0 }
+    while bloodfinder.mac.Mac.next_event(w.app, std.u64.MAX, until, w.mode, true) is .Some(e) {
+        until = .None
+        match bloodfinder.mac.Mac.event_type(e) {
+            10 => if w.key(e, typing) is .Some(k) { out.push(k) },
+            // The app must get key releases for Command, but has no use for them otherwise.
+            11 => {},
+            // Our own: data1 is 1 to quit. Any other only wakes the loop.
+            15 => if bloodfinder.mac.Mac.data1(e) == 1 { out.push(.Quit) },
+            1 => {
+                let p = bloodfinder.mac.Mac.location(e)
+                let y = w.h - p.y
+                if y > bloodfinder.view.HEAD && y < w.h && p.x > 0.0 && p.x < w.w { out.push(.Click { x: p.x, y, count: bloodfinder.mac.Mac.clicks(e) }) }
+                bloodfinder.mac.Mac.send_event(w.app, e)
+            },
+            22 => {
+                let by = bloodfinder.mac.Mac.scrolled(e)
+                out.push(.Scroll { by: if bloodfinder.mac.Mac.precise(e) { by } else { by * 24.0 } })
+            },
+            _ => bloodfinder.mac.Mac.send_event(w.app, e),
+        }
+        // Keys typed after this one may belong to a field that it opens.
+        if out.len() > 0 && !typing { break }
+    }
+    if w.closed() { out.push(.Quit) }
+    out
+}
+
+/// The name of a key that makes no character.
+pub fn named(code: u16) -> str {
+    match code {
+        123 => "left", 124 => "right", 125 => "down", 126 => "up", 36 | 76 => "return", 53 => "esc", 48 => "tab", 49 => "space",
+        51 => "backspace", 117 => "delete", 115 => "home", 119 => "end", 116 => "pageup", 121 => "pagedown",
+        122 => "f1", 120 => "f2", 99 => "f3", 118 => "f4", 96 => "f5", 97 => "f6", 98 => "f7", 100 => "f8", 101 => "f9", 109 => "f10", 103 => "f11", 111 => "f12",
+        _ => "",
+    }
+}
+
+/// The digit printed on a key of the number row. It types `&é"'` on French keyboards, but with Command
+/// people mean the numbers.
+priv fn digit(code: u16) -> str {
+    match code { 18 => "1", 19 => "2", 20 => "3", 21 => "4", 23 => "5", 22 => "6", 26 => "7", 28 => "8", 25 => "9", 29 => "0", _ => "" }
+}
+
+fn Window.key(mut w: Window, e: bloodfinder.mac.Obj, typing: bool) -> Option<Event> needs { bloodfinder.mac.Mac } {
+    let code = bloodfinder.mac.Mac.key(e)
+    let f = bloodfinder.mac.Mac.modifiers(e)
+    let mods: u32 = 0
+    if f & SHIFT != 0 { mods = mods | bloodfinder.config.SHIFT }
+    if f & CONTROL != 0 { mods = mods | bloodfinder.config.CTRL }
+    if f & OPTION != 0 { mods = mods | bloodfinder.config.ALT }
+    if f & COMMAND != 0 { mods = mods | bloodfinder.config.CMD }
+    let name = named(code)
+    let command = f & (COMMAND | CONTROL) != 0
+    if typing && !command && (name.is_empty() || name == "space") {
+        let t = w.typed(code, f, false)
+        return if t.is_empty() { .None } else { .Some(.Type { text: t }) }
+    }
+    if !name.is_empty() {
+        w.dead = 0
+        return .Some(.Key { chord: bloodfinder.config.chord(mods, name) })
+    }
+    let t = if command { digit(code) } else { "" }
+    if t.is_empty() { t = w.typed(code, if command { f & SHIFT } else { f }, true) }
+    if t.is_empty() { .None } else { .Some(.Key { chord: bloodfinder.config.chord(mods, t) }) }
+}
+
+/// What a key types on the current keyboard. An accent such as `^` waits for its letter, unless `alone`.
+fn Window.typed(mut w: Window, code: u16, f: u64, alone: bool) -> str needs { bloodfinder.mac.Mac } {
+    let .Some(source) = bloodfinder.mac.Mac.layout() else { return "" }
+    defer bloodfinder.mac.Mac.drop(source)
+    let .Some(data) = bloodfinder.mac.Mac.layout_property(source, bloodfinder.mac.text("TISPropertyUnicodeKeyLayoutData")) else { return "" }
+    let .Some(layout) = bloodfinder.mac.Mac.data_bytes(data) else { return "" }
+    let mods: u32 = (if f & SHIFT != 0 { 2u32 } else { 0u32 }) | (if f & CAPS != 0 { 4u32 } else { 0u32 }) | (if f & OPTION != 0 { 8u32 } else { 0u32 })
+    let units: Vec<u16> = Vec.filled(8, 0)
+    let n: u64 = 0
+    let dead: u32 = if alone { 0 } else { w.dead }
+    let r = bloodfinder.mac.Mac.translate(layout, code, 0, mods, bloodfinder.mac.Mac.keyboard().to_u32(), if alone { 1 } else { 0 }, mut dead, 8, mut n, mut units)
+    if !alone { w.dead = dead }
+    if r != 0 { return "" }
+    units.truncate(std.num.min(n, 8))
+    let out = from_units(units)
+    if out.len() == 1 && (out.byte(0) < 32 || out.byte(0) == 127) { "" } else { out }
+}
+
+/// UTF-16 to text.
+pub fn from_units(units: [u16]) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < units.len() {
+        let u = units[i].to_u32()
+        i += 1
+        if u >= 0xd800 && u < 0xdc00 && i < units.len() {
+            out.push(bloodfinder.names.char_text(0x10000 + (u - 0xd800 << 10) + (units[i].to_u32() & 0x3ff)))
+            i += 1
+        } else { out.push(bloodfinder.names.char_text(u)) }
+    }
+    out
+}

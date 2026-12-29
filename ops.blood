@@ -1,0 +1,176 @@
+/// Changes to files, and their undo. Nothing here can destroy anything: a step moves, copies, creates,
+/// or puts in the Trash, and it fails when something already has the name it wants. So the way back is
+/// always another move, or the Trash.
+namespace bloodfinder.ops
+
+@derive(Eq, Show)
+pub enum Step {
+    Copy { from: str, to: str }
+    Move { from: str, to: str }
+    Folder { path: str }
+    File { path: str }
+    Trash { path: str }
+}
+
+/// What a step did. For the Trash, `to` is a place that macOS picked, and that may serve again once the
+/// file has left it.
+@derive(Eq, Show)
+pub enum Done { Moved { from: str, to: str }, Made { path: str }, Trashed { from: str, to: str } }
+
+/// Things done together, which undo together.
+@derive(Eq, Show)
+pub struct Batch { title: str, done: Vec<Done> }
+
+@derive(Copy, Eq, Show)
+pub enum Way { Do, Undo, Redo }
+
+/// Steps being carried out, one after the other.
+pub struct Job {
+    title: str
+    way: Way
+    steps: Vec<Step>
+    at: u64
+    done: Vec<Done>
+    /// For undo and redo: what the steps take back, and how much of it they have.
+    source: Vec<Done>
+    gone: u64
+    /// Whether the current step is the copy half of a move to another disk.
+    half: bool
+    error: str
+    /// The agent's request to answer at the end; 0 for none.
+    reply: u32
+}
+
+pub struct History { past: Vec<Batch>, future: Vec<Batch> }
+
+const MOST: u64 = 200
+
+pub fn History.new() -> History { History { past: [], future: [] } }
+
+pub fn job(title: str, steps: Vec<Step>, reply: u32) -> Job {
+    Job { title: title.clone(), way: .Do, steps: steps.clone(), at: 0, done: [], source: [], gone: 0, half: false, error: "", reply }
+}
+
+/// The step that takes `d` back.
+pub fn back(d: Done) -> Step {
+    match d {
+        .Moved { from, to } | .Trashed { from, to } => .Move { from: to.clone(), to: from.clone() },
+        .Made { path } => .Trash { path: path.clone() },
+    }
+}
+
+/// Takes the last batch from history as a job that reverts it.
+pub fn History.undo(mut h: History) -> Option<Job> { reverse(h.past.try_pop(), .Undo) }
+
+pub fn History.redo(mut h: History) -> Option<Job> { reverse(h.future.try_pop(), .Redo) }
+
+/// Whether the current step takes something out of the Trash.
+fn Job.untrash(j: Job) -> bool { j.gone < j.source.len() && j.source[j.gone] is .Trashed { .. } }
+
+priv fn reverse(b: Option<Batch>, way: Way) -> Option<Job> {
+    let .Some(batch) = b else { return .None }
+    let source = batch.done.clone()
+    source.reverse()
+    let steps: Vec<Step> = []
+    for d in source { steps.push(back(d)) }
+    .Some(Job { title: batch.title.clone(), way, steps, at: 0, done: [], source, gone: 0, half: false, error: "", reply: 0 })
+}
+
+/// The step to carry out now.
+pub fn Job.step(j: Job) -> Option<Step> { if j.error.is_empty() { j.steps.get_cloned(j.at) } else { .None } }
+
+/// Records that the current step worked. `to` is where the thing ended up.
+pub fn Job.worked(mut j: Job, to: str) {
+    let .Some(s) = j.step() else { return }
+    j.done.push(match s {
+        .Copy { .. } | .Folder { .. } | .File { .. } => Done.Made { path: to.clone() },
+        // Out of the Trash: its way back is the Trash again, wherever that puts it.
+        .Move { from, .. } => if j.untrash() { Done.Made { path: to.clone() } } else { Done.Moved { from: from.clone(), to: to.clone() } },
+        .Trash { path } => Done.Trashed { from: path.clone(), to: to.clone() },
+    })
+    if j.half {
+        // If the job stops here, what's left to undo is only the original that is still there.
+        if s is .Copy { from, .. } { if j.gone < j.source.len() { j.source[j.gone] = .Made { path: from.clone() } } }
+        j.half = false
+    } else { j.gone += 1 }
+    j.at += 1
+}
+
+pub fn Job.failed(mut j: Job, why: str) { j.error = why.clone() }
+
+/// The current step crosses to another disk, where nothing can move: it becomes a copy, and the
+/// original goes to the Trash, unless it's there already.
+pub fn Job.across(mut j: Job) {
+    let .Some(s) = j.step() else { return }
+    if s is .Move { from, to } {
+        let steps: Vec<Step> = []
+        for i in 0..j.steps.len() {
+            if i == j.at {
+                steps.push(.Copy { from: from.clone(), to: to.clone() })
+                if !j.untrash() { steps.push(.Trash { path: from.clone() }) }
+            } else { steps.push(j.steps[i].clone()) }
+        }
+        j.steps = steps
+        j.half = !j.untrash()
+    }
+}
+
+/// Files a finished or failed job. History then says exactly what is on the disk, even when the job
+/// stopped halfway.
+pub fn History.file(mut h: History, j: Job) {
+    if j.way == .Do {
+        if j.done.len() == 0 { return }
+        h.future.clear()
+        h.past.push(Batch { title: j.title.clone(), done: j.done.clone() })
+        if h.past.len() > MOST { h.past.drop_front(1) }
+        return
+    }
+    let rest: Vec<Done> = []
+    for i in j.gone..j.source.len() { rest.push(j.source[i].clone()) }
+    rest.reverse()
+    let did = Batch { title: j.title.clone(), done: j.done.clone() }
+    let left = Batch { title: j.title.clone(), done: rest }
+    if j.way == .Undo {
+        if left.done.len() > 0 { h.past.push(left) }
+        if did.done.len() > 0 { h.future.push(did) }
+    } else {
+        if left.done.len() > 0 { h.future.push(left) }
+        if did.done.len() > 0 { h.past.push(did) }
+    }
+}
+
+/// Steps that put `paths` in `dir`, by copy or by move. `taken` says whether a path exists. Names that
+/// are in use get a number.
+pub fn into(paths: Vec<str>, dir: str, copy: bool, folder: (str) -> bool, taken: (str) -> bool) -> Vec<Step> fails { Refused } {
+    let steps: Vec<Step> = []
+    let new: Vec<str> = []
+    for p in paths {
+        if folder(p) && bloodfinder.names.within(dir, p) { fail Refused { why: "« ${bloodfinder.names.leaf(p)} » ne peut pas aller dans lui-même" } }
+        // Moving something to where it is changes nothing.
+        if !copy && bloodfinder.names.parent(p) == dir { continue }
+        let name = bloodfinder.names.free(bloodfinder.names.leaf(p), folder(p), { n =>
+            let full = bloodfinder.names.join(dir, n)
+            taken(full) || new.contains(full)
+        })
+        let to = bloodfinder.names.join(dir, name)
+        new.push(to.clone())
+        steps.push(if copy { Step.Copy { from: p.clone(), to } } else { Step.Move { from: p.clone(), to } })
+    }
+    steps
+}
+
+@derive(Show)
+pub struct Refused { why: str }
+
+/// One line that says what a step will do, for people to agree to.
+pub fn Step.text(s: Step, home: str) -> (str, str, str) {
+    match s {
+        .Copy { from, to } => ("Copier", show(from, home), show(to, home)),
+        .Move { from, to } => (if bloodfinder.names.parent(from) == bloodfinder.names.parent(to) { "Renommer" } else { "Déplacer" }, show(from, home), show(to, home)),
+        .Folder { path } => ("Créer le dossier", show(path, home), ""),
+        .File { path } => ("Créer le fichier", show(path, home), ""),
+        .Trash { path } => ("Mettre à la corbeille", show(path, home), ""),
+    }
+}
+
+priv fn show(p: str, home: str) -> str { bloodfinder.names.clean(bloodfinder.names.short(p, home)) }

@@ -1,0 +1,95 @@
+/// Search by name and in texts, done in small slices while the user types.
+namespace bloodfinder.search
+
+pub struct Hit { path: str, folder: bool, score: i64, line: u64, text: str }
+
+pub struct Search {
+    walk: bloodfinder.walk.Walk
+    /// Whether it looks inside the files.
+    inside: bool
+    query: str
+    paths: Vec<str>
+    folds: Vec<str>
+    folders: Vec<bool>
+    /// How many paths the query has been tried on.
+    tried: u64
+    hits: Vec<Hit>
+}
+
+const MOST: u64 = 200
+const PATHS: u64 = 300000
+
+pub fn Search.new(top: str, ignore: Vec<str>, hidden: bool, inside: bool) -> Search {
+    Search { walk: bloodfinder.walk.Walk.new(top, ignore, hidden), inside, query: "", paths: [], folds: [], folders: [], tried: 0, hits: [] }
+}
+
+pub fn Search.ask(mut s: Search, query: str) {
+    let q = bloodfinder.names.fold(query.trim())
+    if q == s.query { return }
+    s.query = q
+    s.tried = 0
+    s.hits = []
+}
+
+pub fn Search.busy(s: Search) -> bool {
+    !s.walk.done() && s.paths.len() < PATHS || s.tried < s.paths.len() && !(s.inside && (s.hits.len() >= MOST || s.query.len() < 2))
+}
+
+/// Works for about `ms` milliseconds.
+pub fn Search.work(mut s: Search, ms: u64) needs { std.sys.Fs } {
+    let end = std.perf.now_ns() + ms * 1000000
+    let half = std.perf.now_ns() + ms * 500000
+    while std.perf.now_ns() < half && !s.walk.done() && s.paths.len() < PATHS {
+        for f in s.walk.next() {
+            s.folds.push(if s.inside { "" } else { bloodfinder.names.fold(f.rel) })
+            s.paths.push(f.rel.clone())
+            s.folders.push(f.folder)
+        }
+    }
+    while s.tried < s.paths.len() && std.perf.now_ns() < end {
+        if s.inside {
+            if s.hits.len() >= MOST || s.query.len() < 2 { return }
+            s.read(s.tried)
+            s.tried += 1
+            continue
+        }
+        let stop = std.num.min(s.tried + 500, s.paths.len())
+        for i in s.tried..stop {
+            let score = if s.query.is_empty() { Option.Some(0i64 - s.folds[i].len().to_i64()) } else { bloodfinder.fuzzy.score(s.query, s.folds[i]) }
+            if score is .Some(n) { s.hits.push(Hit { path: s.paths[i].clone(), folder: s.folders[i], score: n, line: 0, text: "" }) }
+        }
+        s.tried = stop
+        s.hits.sort_by { a, b => if a.score == b.score { a.path.cmp(b.path) } else { b.score.cmp(a.score) } }
+        s.hits.truncate(MOST)
+    }
+}
+
+/// Looks for the query in a file. Every line that has it is a hit, up to ten a file.
+fn Search.read(mut s: Search, i: u64) needs { std.sys.Fs } {
+    if s.folders[i] { return }
+    let .Some(text) = bloodfinder.walk.read_text(bloodfinder.names.join(s.walk.top, s.paths[i]), 512 * 1024) else { return }
+    // Most files don't have it, and this is much faster than going by lines.
+    if !bloodfinder.names.fold(text).contains(s.query) { return }
+    let n: u64 = 0
+    let found: u64 = 0
+    for l in text.lines() {
+        n += 1
+        if !bloodfinder.names.fold(l).contains(s.query) { continue }
+        s.hits.push(Hit { path: s.paths[i].clone(), folder: false, score: 0, line: n, text: short(l.trim()) })
+        found += 1
+        if found == 10 { return }
+    }
+}
+
+priv fn short(l: str) -> str {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < l.len() && n < 160 {
+        at = std.text.next_grapheme(l, at)
+        n += 1
+    }
+    bloodfinder.names.clean(l[0..at].clone())
+}
+
+/// Where a hit is.
+pub fn Search.full(s: Search, h: Hit) -> str { bloodfinder.names.join(s.walk.top, h.path) }

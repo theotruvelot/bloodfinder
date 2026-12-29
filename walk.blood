@@ -1,0 +1,70 @@
+/// Goes through a folder and those inside it, one folder at a time, so that the window never waits.
+namespace bloodfinder.walk
+
+pub struct Walk {
+    top: str
+    /// Folders yet to read, by their path from the top. The nearest come first.
+    todo: Vec<str>
+    at: u64
+    ignore: Set<str>
+    hidden: bool
+}
+
+/// Something found: its path from the top.
+pub struct Found { rel: str, name: str, folder: bool }
+
+pub fn Walk.new(top: str, ignore: Vec<str>, hidden: bool) -> Walk {
+    let skip: Set<str> = Set.new()
+    for n in ignore { let _ = skip.insert(n.clone()) }
+    Walk { top: top.clone(), todo: [""], at: 0, ignore: skip, hidden }
+}
+
+pub fn Walk.done(w: Walk) -> bool { w.at >= w.todo.len() }
+
+/// Folders that macOS shows as one thing.
+pub fn bundle_name(name: str) -> bool { " app photoslibrary musiclibrary tvlibrary framework bundle xcodeproj ".contains(" ${bloodfinder.names.ext(name)} ") }
+
+/// Reads the next folder. Links aren't followed, so this always ends.
+pub fn Walk.next(mut w: Walk) -> Vec<Found> needs { std.sys.Fs } {
+    let out: Vec<Found> = []
+    if w.done() { return out }
+    let rel = w.todo[w.at].clone()
+    w.at += 1
+    let list = std.sys.Fs.list(if rel.is_empty() { w.top.clone() } else { bloodfinder.names.join(w.top, rel) }) catch { std.sys.IoError { .. } => return out }
+    for e in list {
+        if e.name.starts_with(".") && !w.hidden || w.ignore.contains(e.name) { continue }
+        let folder = e.kind == .Dir
+        let path = if rel.is_empty() { e.name.clone() } else { bloodfinder.names.join(rel, e.name) }
+        // A user's Library holds hundreds of thousands of files that no one looks for by name.
+        let library = e.name == "Library" && bloodfinder.names.parent(bloodfinder.names.parent(bloodfinder.names.join(w.top, path))) == "/Users"
+        if folder && !bundle_name(e.name) && !library { w.todo.push(path.clone()) }
+        out.push(Found { rel: path, name: e.name.clone(), folder })
+    }
+    out
+}
+
+/// The start of a text file, up to `cap` bytes; `.None` for anything else, links included, since they
+/// may lead out of the folder that's being read.
+pub fn read_text(path: str, cap: u64) -> Option<str> needs { std.sys.Fs } {
+    // Opening a pipe would wait forever.
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return .None }
+    if st.kind != .File { return .None }
+    let fd = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return .None }
+    defer std.sys.Fs.close_quiet(move fd)
+    let into = std.bytes.Bytes.with_capacity(std.num.min(cap, st.len) + 1)
+    let _ = std.sys.Fs.read_at(fd, 0, cap, mut into) catch { std.sys.IoError { .. } => return .None }
+    text_of(into.view_of(), cap)
+}
+
+/// Bytes as text, when they are some. A letter that `cap` cuts in two is left out.
+pub fn text_of(b: [u8], cap: u64) -> Option<str> {
+    for x in b { if x == 0 { return .None } }
+    let cut = b.len()
+    if b.len() >= cap {
+        let i = b.len()
+        while i > 0 && b.len() - i < 3 && b[i - 1] & 0xc0 == 0x80 { i -= 1 }
+        if i > 0 && b[i - 1] >= 0xc0 { cut = i - 1 }
+    }
+    let t = std.text.from_utf8_slice(b[0..cut]) catch { std.Malformed { .. } => return .None }
+    .Some(t)
+}

@@ -1,0 +1,24 @@
+namespace bloodfinder.field
+
+test "typing over the name keeps the extension" {
+    let f = Field.picked("photo.jpg", 5)
+    f.insert("été")
+    assert f.text == "été.jpg" && f.caret == 5
+}
+
+test "words and whole letters" {
+    let f = Field.new("un deux e\u{301}")
+    assert f.key("backspace") && f.text == "un deux "
+    assert f.key("Alt+backspace") && f.text == "un "
+    assert f.key("Cmd+backspace") && f.text == "" && !f.key("Cmd+z")
+}
+
+test "the caret always stands between two letters" (seed: u64, mut random: std.Tape) {
+    let f = Field.new("aé/ 👩‍💻.x")
+    let keys: Vec<str> = ["left", "right", "Shift+left", "Shift+right", "Alt+left", "home", "end", "backspace", "delete", "Alt+backspace", "Cmd+a"]
+    for _ in 0..30 {
+        let k = random.pick(13)
+        if k < 11 { let _ = f.key(keys[k]) } else { f.insert(if k == 11 { "é" } else { "👩‍💻" }) }
+        assert f.caret <= f.text.len() && f.from <= f.text.len() && f.text.is_char_boundary(f.caret) && f.text.is_char_boundary(f.from)
+    }
+}

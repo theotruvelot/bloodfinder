@@ -1,0 +1,259 @@
+/// Carries out the changes to files, away from the window so that it never freezes. Nothing here can
+/// replace or erase a file that someone made: names are only taken when they're free, and the one
+/// thing ever erased is this app's own unfinished copy.
+namespace bloodfinder.disk
+
+@derive(Eq, Show)
+pub enum Outcome {
+    /// Where the thing now is.
+    Worked { path: str }
+    Failed { why: str }
+    /// The move crosses to another disk.
+    Far
+}
+
+/// A picture of a file; `.None` when macOS can't make one.
+pub struct Picture { path: str, image: Option<bloodfinder.mac.Obj> }
+
+/// What the app asks for. It gets the answers later.
+pub service Disk {
+    fn start(step: bloodfinder.ops.Step)
+    fn finished() -> Option<Outcome>
+    /// Stops the copy that runs.
+    fn stop()
+    fn picture(path: str)
+    fn pictured() -> Option<Picture>
+}
+
+/// Makes the window's loop look for answers.
+pub shareable service Wake { fn wake() }
+
+pub layer Quiet: Wake { fn wake() {} }
+
+const BAD_NAME: i32 = 92
+const NEW_NAME_ONLY: u32 = 4
+const METADATA: u32 = 0x7
+const NOFOLLOW: u32 = 0xc0000
+/// Data and metadata, by sharing blocks when the disk can, never onto something that exists.
+const WHOLE: u32 = 0x10e000f
+
+fn cancelled(stop: std.sync.Atomic<bool>) -> bool { stop.load(.Acquire) }
+
+pub fn why(code: i32, path: str) -> str {
+    let name = "« ${bloodfinder.names.clean(bloodfinder.names.leaf(path))} »"
+    if code == std.os.EEXIST || code == std.os.ENOTEMPTY { return "$name existe déjà" }
+    if code == std.os.ENOENT { return "$name n'est plus là" }
+    if code == std.os.EACCES || code == std.os.EPERM { return "macOS refuse l'accès à $name" }
+    if code == std.os.ENOSPC { return "le disque est plein" }
+    if code == std.os.EROFS { return "ce disque est en lecture seule" }
+    if code == std.os.ECANCELED { return "arrêté" }
+    if code == BAD_NAME { return "$name contient un nom illisible" }
+    "$name : erreur $code"
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+priv fn code_of(e: std.sys.IoError) -> i32 {
+    match e.kind {
+        .NotFound => std.os.ENOENT,
+        .Denied => std.os.EACCES,
+        .Exists => std.os.EEXIST,
+        .Other { code } => code,
+        _ => std.os.EIO,
+    }
+}
+
+fn duplicate(from: str, to: str, flags: u32) needs { bloodfinder.mac.Files } fails { std.os.Errno } {
+    provide { std.mem.Arena } {
+        let a = std.ffi.CStr.from_str(from) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+        let b = std.ffi.CStr.from_str(to) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+        let _ = bloodfinder.mac.Files.copy(a, b, .None, flags)?
+    }
+}
+
+fn take_name(from: str, to: str) needs { bloodfinder.mac.Files } fails { std.os.Errno } {
+    provide { std.mem.Arena } {
+        let a = std.ffi.CStr.from_str(from) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+        let b = std.ffi.CStr.from_str(to) catch { std.Malformed { .. } => fail std.os.Errno { code: std.os.EINVAL } }
+        let _ = bloodfinder.mac.Files.rename_new(a, b, NEW_NAME_ONLY)?
+    }
+}
+
+/// Copies a file or a folder with all it holds. Links stay links.
+fn tree(from: str, to: str, stop: std.sync.Atomic<bool>) needs { bloodfinder.mac.Files, std.sys.Fs } fails { std.os.Errno } {
+    if cancelled(stop) { fail std.os.Errno { code: std.os.ECANCELED } }
+    let st = std.sys.Fs.stat(from) catch { e => fail std.os.Errno { code: code_of(e) } }
+    if st.kind != .Dir {
+        duplicate(from, to, WHOLE)?
+        return
+    }
+    std.sys.Fs.create_dir_mode(to, 0o700) catch { e => fail std.os.Errno { code: code_of(e) } }
+    let list = std.sys.Fs.list_lossless(from) catch { e => fail std.os.Errno { code: code_of(e) } }
+    // A name that Blood can't hold would be left out of the copy without a word.
+    if list.invalid.len() > 0 { fail std.os.Errno { code: BAD_NAME } }
+    for e in list.entries { tree(bloodfinder.names.join(from, e.name), bloodfinder.names.join(to, e.name), stop)? }
+    // Last, since a folder may forbid adding to it.
+    duplicate(from, to, METADATA | NOFOLLOW)?
+}
+
+/// Copies under a name of its own next to `to`, then takes `to` in one go. A copy that fails or stops
+/// leaves nothing behind.
+fn copy(from: str, to: str, stop: std.sync.Atomic<bool>) needs { bloodfinder.mac.Files, std.sys.Fs } fails { std.os.Errno } {
+    if exists(to) { fail std.os.Errno { code: std.os.EEXIST } }
+    let (_, seed) = std.sys.Fs.temp_seed("bloodfinder")
+    let own = bloodfinder.names.join(bloodfinder.names.parent(to), ".bloodfinder-$seed")
+    if exists(own) { fail std.os.Errno { code: std.os.EEXIST } }
+    try {
+        tree(from, own, stop)?
+        take_name(own, to)?
+    } catch {
+        e => {
+            std.sys.Fs.remove_tree(own) catch { std.sys.IoError { .. } => {} }
+            fail e
+        }
+    }
+}
+
+/// Puts a file in the Trash. `fake` is a folder to use in its place, for tests.
+fn trash(path: str, fake: str) -> Outcome needs { bloodfinder.mac.Files, std.sys.Fs } {
+    if !exists(path) { return .Failed { why: why(std.os.ENOENT, path) } }
+    if !fake.is_empty() {
+        let n: u64 = 0
+        while exists("$fake/$n") { n += 1 }
+        take_name(path, "$fake/$n") catch { e => return .Failed { why: why(e.code, path) } }
+        return .Worked { path: "$fake/$n" }
+    }
+    bloodfinder.mac.far_pool() {
+        let url = bloodfinder.mac.Files.file_url(bloodfinder.mac.Files.url_class(), bloodfinder.mac.far_text(path))
+        let to: Option<bloodfinder.mac.Obj> = .None
+        let error: Option<bloodfinder.mac.Obj> = .None
+        let ok = bloodfinder.mac.Files.trash(bloodfinder.mac.Files.manager(bloodfinder.mac.Files.manager_class()), url, mut to, mut error)
+        if ok {
+            if to is .Some(u) { if bloodfinder.mac.Files.url_path(u) is .Some(p) { if bloodfinder.mac.Files.utf8(p) is .Some(t) { return Outcome.Worked { path: t } } } }
+        }
+        let said = if error is .Some(e) { bloodfinder.mac.Files.utf8(bloodfinder.mac.Files.describe(e)) ?? "" } else { "" }
+        Outcome.Failed { why: "« ${bloodfinder.names.clean(bloodfinder.names.leaf(path))} » ne peut pas aller à la corbeille. $said" }
+    }
+}
+
+fn move_to(from: str, to: str) -> Outcome needs { bloodfinder.mac.Files, std.sys.Fs } {
+    let code = 0i32
+    take_name(from, to) catch { e => code = e.code }
+    if code == 0 { return .Worked { path: to.clone() } }
+    if code == std.os.EXDEV { return .Far }
+    if code == std.os.EEXIST && from != to && from.lower() == to.lower() {
+        // On most disks `a` and `A` are one file, and only its case changes.
+        let a = std.sys.Fs.stat(from) catch { e => return .Failed { why: why(code_of(e), from) } }
+        let b = std.sys.Fs.stat(to) catch { e => return .Failed { why: why(code_of(e), to) } }
+        if a.inode == b.inode && a.dev == b.dev {
+            std.sys.Fs.rename(from, to) catch { e => return .Failed { why: why(code_of(e), from) } }
+            return .Worked { path: to.clone() }
+        }
+    }
+    if code == std.os.ENOENT && exists(from) { return .Failed { why: why(code, bloodfinder.names.parent(to)) } }
+    .Failed { why: why(code, if code == std.os.EEXIST { to } else { from }) }
+}
+
+/// Carries out one step.
+pub fn carry(step: bloodfinder.ops.Step, stop: std.sync.Atomic<bool>, fake: str) -> Outcome needs { bloodfinder.mac.Files, std.sys.Fs } {
+    match step {
+        .Copy { from, to } => {
+            copy(from, to, stop) catch { e => return .Failed { why: why(e.code, if e.code == std.os.EEXIST { to } else { from }) } }
+            .Worked { path: to.clone() }
+        },
+        .Move { from, to } => move_to(from, to),
+        .Folder { path } => {
+            std.sys.Fs.create_dir_mode(path, 0o777) catch { e => return .Failed { why: why(code_of(e), path) } }
+            .Worked { path: path.clone() }
+        },
+        .File { path } => {
+            let fd = std.sys.Fs.open(path, .CreateNew) catch { e => return .Failed { why: why(code_of(e), path) } }
+            std.sys.Fs.close_quiet(move fd)
+            .Worked { path: path.clone() }
+        },
+        .Trash { path } => trash(path, fake),
+    }
+}
+
+const PICTURES: str = " png jpg jpeg gif heic heif webp tiff tif bmp ico icns pdf avif psd "
+
+pub fn has_picture(name: str) -> bool {
+    let e = bloodfinder.names.ext(name)
+    !e.is_empty() && PICTURES.contains(" $e ")
+}
+
+/// Makes a picture of an image or of a PDF's first page.
+fn picture(path: str) -> Option<bloodfinder.mac.Obj> needs { bloodfinder.mac.Files } {
+    bloodfinder.mac.far_pool() {
+        let url = bloodfinder.mac.Files.file_url(bloodfinder.mac.Files.url_class(), bloodfinder.mac.far_text(path))
+        let .Some(source) = bloodfinder.mac.Files.image_source(url, .None) else { return .None }
+        defer bloodfinder.mac.Files.drop(source)
+        let o = bloodfinder.mac.Files.dict(bloodfinder.mac.Files.dict_class())
+        let numbers = bloodfinder.mac.Files.number_class()
+        bloodfinder.mac.Files.put(o, bloodfinder.mac.Files.yes_no(numbers, true), bloodfinder.mac.far_text("kCGImageSourceCreateThumbnailFromImageAlways"))
+        bloodfinder.mac.Files.put(o, bloodfinder.mac.Files.yes_no(numbers, true), bloodfinder.mac.far_text("kCGImageSourceCreateThumbnailWithTransform"))
+        bloodfinder.mac.Files.put(o, bloodfinder.mac.Files.number(numbers, 1600.0), bloodfinder.mac.far_text("kCGImageSourceThumbnailMaxPixelSize"))
+        bloodfinder.mac.Files.image_thumb(source, 0, o)
+    }
+}
+
+/// The threads' ends of the lines to the app.
+pub struct Lines {
+    steps: std.sync.Channel<bloodfinder.ops.Step>
+    outcomes: std.sync.Channel<Outcome>
+    wanted: std.sync.Channel<str>
+    pictures: std.sync.Channel<Picture>
+    stop: std.sync.Atomic<bool>
+}
+
+pub fn lines() -> Lines { Lines { steps: std.sync.Channel.new(0), outcomes: std.sync.Channel.new(0), wanted: std.sync.Channel.new(0), pictures: std.sync.Channel.new(0), stop: std.sync.Atomic.new(false) } }
+
+/// Changes files until the app closes the line.
+pub fn work(l: Lines, fake: str) needs { bloodfinder.mac.Files, std.sys.Fs, Wake } {
+    while true {
+        let step = l.steps.recv() catch { _ => return }
+        let _ = l.outcomes.try_send(carry(step, l.stop, fake))
+        Wake.wake()
+    }
+}
+
+/// Makes pictures of files until the app closes the line.
+pub fn develop(l: Lines) needs { bloodfinder.mac.Files, Wake } {
+    while true {
+        let path = l.wanted.recv() catch { _ => return }
+        let _ = l.pictures.try_send(Picture { path: path.clone(), image: picture(path) })
+        Wake.wake()
+    }
+}
+
+/// Tells the copy that runs to stop, or not.
+fn Lines.halt(l: Lines, on: bool) { l.stop.store(on, .Release) }
+
+pub fn Lines.close(l: Lines) {
+    l.halt(true)
+    std.sync.Channel.close(l.steps)
+    std.sync.Channel.close(l.wanted)
+}
+
+/// Once no thread uses them.
+pub fn Lines.free(move l: Lines) {
+    let Lines { steps, outcomes, wanted, pictures, stop: _ } = move l
+    std.sync.Channel.release(move steps)
+    std.sync.Channel.release(move outcomes)
+    std.sync.Channel.release(move wanted)
+    std.sync.Channel.release(move pictures)
+}
+
+pub layer Threads(l: view Lines): Disk {
+    fn start(step: bloodfinder.ops.Step) {
+        l.halt(false)
+        let _ = l.steps.try_send(step.clone())
+    }
+    fn finished() -> Option<Outcome> { l.outcomes.try_recv().ok() }
+    fn stop() { l.halt(true) }
+    fn picture(path: str) { let _ = l.wanted.try_send(path.clone()) }
+    fn pictured() -> Option<Picture> { l.pictures.try_recv().ok() }
+}

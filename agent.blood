@@ -1,0 +1,103 @@
+/// What an agent may ask the app: to know where the user is, to show something, and to propose changes
+/// that the user then accepts or not.
+namespace bloodfinder.agent
+
+@derive(std.Json)
+pub struct Wish {
+    /// move, rename, copy, trash, folder or file.
+    kind: str
+    path: str
+    @std.Json(default: true) to: str
+}
+
+@derive(std.Json)
+pub struct Request {
+    tool: str
+    @std.Json(default: true) path: str
+    @std.Json(default: true) title: str
+    @std.Json(default: true) steps: Vec<Wish>
+}
+
+@derive(std.Json)
+pub struct Answer { ok: bool, text: str }
+
+pub struct Proposal { id: u64, title: str, steps: Vec<bloodfinder.ops.Step>, ticks: Vec<bool>, until: u64 }
+
+pub struct No { why: str }
+
+const STEPS: u64 = 500
+
+pub fn answer(ok: bool, text: str) -> str { std.json.encode<Answer>(Answer { ok, text: text.clone() }) }
+
+/// A path that an agent may use, or why not. It stays under `root` even through links, and never
+/// reaches hidden files or the Library, where passwords and keys live.
+pub fn allowed(typed: str, dir: str, home: str, root: str) -> str needs { std.sys.Fs } fails { No } {
+    if typed.trim().is_empty() { fail No { why: "il manque un chemin" } }
+    let path = bloodfinder.names.absolute(typed, dir, home)
+    check(path, home, root)?
+    // The nearest folder that exists tells where the links lead.
+    let real = path.clone()
+    let rest = ""
+    while true {
+        let found: Option<str> = try { Option.Some(std.sys.Fs.resolve(real)?) } catch { std.sys.IoError { .. } => Option.None }
+        if found is .Some(r) {
+            real = r
+            break
+        }
+        if real == "/" { break }
+        // A link to nowhere could lead anywhere later.
+        if bloodfinder.app.exists(real) { fail No { why: "$path est un lien cassé" } }
+        rest = "/${bloodfinder.names.leaf(real)}$rest"
+        real = bloodfinder.names.parent(real)
+    }
+    let top = std.sys.Fs.resolve(root) catch { std.sys.IoError { .. } => fail No { why: "$root n'existe pas" } }
+    let house = std.sys.Fs.resolve(home) catch { std.sys.IoError { .. } => home.clone() }
+    check(if real == "/" { if rest.is_empty() { "/" } else { rest } } else { "$real$rest" }, house, top)?
+    path
+}
+
+fn check(path: str, home: str, root: str) fails { No } {
+    if !bloodfinder.names.within(path, root) { fail No { why: "$path est hors de $root, le dossier permis" } }
+    if bloodfinder.names.within(path, bloodfinder.names.join(home, "Library")) { fail No { why: "la Bibliothèque de l'utilisateur est interdite" } }
+    for part in path.split("/") { if part.starts_with(".") { fail No { why: "$path est caché, donc interdit" } } }
+}
+
+/// The steps that a proposal asks for, checked.
+pub fn steps(wishes: Vec<Wish>, dir: str, home: str, root: str) -> Vec<bloodfinder.ops.Step> needs { std.sys.Fs } fails { No } {
+    if wishes.len() == 0 { fail No { why: "la proposition n'a pas d'étape" } }
+    if wishes.len() > STEPS { fail No { why: "une proposition a au plus $STEPS étapes" } }
+    let out: Vec<bloodfinder.ops.Step> = []
+    for w in wishes {
+        let path = allowed(w.path, dir, home, root)?
+        if path == root || path == home { fail No { why: "$path ne peut pas changer" } }
+        if bloodfinder.names.wrong(bloodfinder.names.leaf(path)) is .Some(why) { fail No { why } }
+        match w.kind {
+            "trash" => out.push(.Trash { path }),
+            "folder" | "mkdir" => out.push(.Folder { path }),
+            "file" => out.push(.File { path }),
+            "move" | "rename" | "copy" => {
+                // A bare name in `to` renames in place.
+                let to = allowed(w.to, if w.to.contains("/") { dir } else { bloodfinder.names.parent(path) }, home, root)?
+                if bloodfinder.names.wrong(bloodfinder.names.leaf(to)) is .Some(why) { fail No { why } }
+                if bloodfinder.names.within(to, path) { fail No { why: "$path ne peut pas aller dans lui-même" } }
+                out.push(if w.kind == "copy" { bloodfinder.ops.Step.Copy { from: path, to } } else { bloodfinder.ops.Step.Move { from: path, to } })
+            },
+            _ => fail No { why: "étape inconnue « ${w.kind} » ; il y a move, rename, copy, trash, folder et file" },
+        }
+    }
+    out
+}
+
+/// Where the user is, and what is selected.
+pub fn context(a: bloodfinder.app.App, root: str) -> str needs { std.sys.Fs } fails { No } {
+    let here = allowed(a.here(), "/", a.home, root)?
+    let out = "dossier : $here\n"
+    let at = a.focus()
+    if !at.is_empty() { out.push("curseur : ${allowed(at, "/", a.home, root)?}\n") }
+    let marked: Vec<str> = []
+    if a.tabs[a.tab].marks.len() > 0 {
+        for p in a.targets() { marked.push(allowed(p, "/", a.home, root) catch { No { .. } => continue }) }
+    }
+    if marked.len() > 0 { out.push("sélection :\n${std.text.join(marked, "\n")}\n") }
+    out
+}

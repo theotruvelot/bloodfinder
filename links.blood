@@ -1,0 +1,151 @@
+/// Finds which files a file talks about: imports, includes, Markdown links, `[[notes]]`, paths in
+/// quotes. It knows no language in depth. It gathers anything that could name a file, and only what
+/// really names one of the files at hand becomes a link.
+namespace bloodfinder.links
+
+@derive(Eq, Show)
+pub struct Ref {
+    text: str
+    /// Whether it can only be a file: a bare word counts just after `import` and the like.
+    sure: bool
+}
+
+const MOST: u64 = 2000
+
+/// Extensions of files worth reading for links.
+pub fn readable(name: str) -> bool {
+    let known: Vec<str> = [
+        "blood", "md", "markdown", "txt", "js", "jsx", "ts", "tsx", "mjs", "cjs", "vue", "svelte", "py", "rs", "go", "c", "h", "m", "mm", "cc", "cpp",
+        "hpp", "java", "kt", "swift", "rb", "php", "css", "scss", "less", "html", "htm", "xml", "svg", "json", "yml", "yaml", "toml", "sh", "zsh", "bash", "lua",
+        "tex", "typ", "org", "rst", "conf", "sql", "zig", "ex", "exs",
+    ]
+    known.contains(bloodfinder.names.ext(name)) || bloodfinder.names.leaf(name) == "Makefile" || bloodfinder.names.leaf(name) == "Dockerfile"
+}
+
+priv fn wordy(b: u8) -> bool {
+    b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-' || b == '.' || b == '/' || b == '@' || b == '~' || b >= 0x80
+}
+
+/// The candidates in a text, each once.
+pub fn refs(text: str) -> Vec<Ref> {
+    let out: Vec<Ref> = []
+    let seen: Set<str> = Set.new()
+    for line in text.lines() {
+        if out.len() >= MOST { break }
+        // Quotes, link targets and `[[...]]` may hold spaces.
+        between(line, "\"", "\"", mut out, mut seen)
+        between(line, "'", "'", mut out, mut seen)
+        between(line, "](", ")", mut out, mut seen)
+        between(line, "[[", "]]", mut out, mut seen)
+        words(line, mut out, mut seen)
+    }
+    out
+}
+
+priv fn note(text: str, sure: bool, mut out: Vec<Ref>, mut seen: Set<str>) {
+    if text.is_empty() || text.len() > 200 || text.contains("://") { return }
+    let key = if sure { "!$text" } else { text.clone() }
+    if seen.insert(key) { out.push(Ref { text: text.clone(), sure }) }
+}
+
+priv fn between(line: str, open: str, close: str, mut out: Vec<Ref>, mut seen: Set<str>) {
+    let at: u64 = 0
+    while at < line.len() {
+        let a = line.find_from(open, at) catch { NotFound { .. } => return }
+        let from = a + open.len()
+        let b = line.find_from(close, from) catch { NotFound { .. } => return }
+        // `#part`, `?query` and `|shown text` aren't in the name.
+        let inside = line[from..b].clone()
+        for cut in ["#", "?", "|"] {
+            let end = inside.find(cut) catch { NotFound { .. } => inside.len() }
+            inside = inside[0..end].clone()
+        }
+        note(inside.trim(), true, mut out, mut seen)
+        at = b + close.len()
+    }
+}
+
+priv fn words(line: str, mut out: Vec<Ref>, mut seen: Set<str>) {
+    let i: u64 = 0
+    let after = false
+    while i < line.len() {
+        if !wordy(line.byte(i)) {
+            i += 1
+            continue
+        }
+        let from = i
+        while i < line.len() && wordy(line.byte(i)) { i += 1 }
+        let end = i
+        while end > from && line.byte(end - 1) == '.' { end -= 1 }
+        let w = line[from..end].clone()
+        if after || w.contains("/") || w.contains(".") { note(w, after, mut out, mut seen) }
+        after = after && w != "import" || w == "import" || w == "from" || w == "mod" || w == "use" || w == "include" || w == "require" || w == "source"
+    }
+}
+
+/// The files at hand, by their path from the top folder.
+pub struct Index { paths: Vec<str>, exact: Map<str, u64>, stems: Map<str, u64> }
+
+pub fn index(paths: Vec<str>) -> Index {
+    let ix = Index { paths: paths.clone(), exact: Map.new(), stems: Map.new() }
+    for i in 0..paths.len() {
+        ix.exact.insert(paths[i].clone(), i)
+        let name = bloodfinder.names.leaf(paths[i])
+        let cut = name.len() - bloodfinder.names.stem(name).len()
+        let bare = paths[i][0..paths[i].len() - cut].clone()
+        // Of two files that differ by their extension, the first one stands for the name.
+        if cut > 0 && !ix.stems.contains(bare) { ix.stems.insert(bare, i) }
+    }
+    ix
+}
+
+/// The file that `r`, found in the file `from`, stands for.
+pub fn Index.find(ix: Index, r: Ref, from: str) -> Option<u64> {
+    let here = bloodfinder.names.parent("/$from")
+    if ix.path(r.text, here, r.sure) is .Some(i) { return .Some(i) }
+    if ix.path(r.text, "/", r.sure) is .Some(i) { return .Some(i) }
+    if r.text.contains("/") || r.text.starts_with(".") { return ix.python(r.text, here) }
+    // `app.world.Full` may be app/world, world, or world in this folder.
+    let parts = r.text.split(".")
+    if parts.len() < 2 { return .None }
+    for a in 0..parts.len() {
+        let b = parts.len()
+        while b > a {
+            let some: Vec<str> = []
+            for k in a..b { some.push(parts[k].clone()) }
+            let p = std.text.join(some, "/")
+            // One word of a longer name says little, unless it's a file of the same language.
+            if ix.path(p, here, true) is .Some(i) { if b - a > 1 || bloodfinder.names.ext(ix.paths[i]) == bloodfinder.names.ext(from) { return .Some(i) } }
+            b -= 1
+        }
+    }
+    .None
+}
+
+/// Python's `.near` and `..up.near`.
+priv fn Index.python(ix: Index, text: str, here: str) -> Option<u64> {
+    if text.contains("/") || !text.starts_with(".") { return .None }
+    let dir = here.clone()
+    let i: u64 = 1
+    while i < text.len() && text.byte(i) == '.' {
+        dir = bloodfinder.names.parent(dir)
+        i += 1
+    }
+    let rest = text[i..text.len()].clone()
+    let below = rest.replace(".", "/")
+    ix.path(below, dir, true)
+}
+
+priv fn Index.path(ix: Index, text: str, dir: str, bare: bool) -> Option<u64> {
+    if text.is_empty() || text.starts_with("/") && dir != "/" { return .None }
+    let full = bloodfinder.names.absolute(if text.starts_with("/") { text[1..text.len()] } else { text }, dir, "")
+    if full.len() < 2 { return .None }
+    let p = full[1..full.len()].clone()
+    if ix.exact.lookup(p) is .Some(i) { return .Some(i) }
+    if !bare { return .None }
+    if ix.stems.lookup(p) is .Some(i) { return .Some(i) }
+    for inside in ["index", "mod", "__init__", "README"] { if ix.stems.lookup("$p/$inside") is .Some(i) { return .Some(i) } }
+    // TypeScript imports `./a.js` for the file a.ts.
+    if text.contains("/") && bloodfinder.names.ext(p) == "js" { return ix.stems.lookup(p[0..p.len() - 3]) }
+    .None
+}

@@ -1,0 +1,278 @@
+/// The map of a folder: files and folders as points, tied by where they are and by what they say
+/// about each other. The points push each other away and the ties pull, until it settles.
+namespace bloodfinder.graph
+
+pub struct Node {
+    path: str
+    /// The path from the top of the map; empty for the top itself.
+    rel: str
+    name: str
+    folder: bool
+    size: u64
+    /// The folder's node; the top is its own.
+    up: u64
+    depth: u64
+    x: f64
+    y: f64
+    vx: f64
+    vy: f64
+    /// How many links lead from and to it.
+    links: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct Edge { a: u64, b: u64, link: bool }
+
+pub struct Graph {
+    nodes: Vec<Node>
+    edges: Vec<Edge>
+    sel: u64
+    /// How far points still move; 0 once settled.
+    heat: f64
+    /// What was left out because the map was full.
+    skipped: u64
+    /// The middle of the view, and how many points a unit takes on screen.
+    cx: f64
+    cy: f64
+    zoom: f64
+    /// Whether the view keeps showing everything, until someone zooms.
+    fits: bool
+    /// Whether folders' ties show, besides links.
+    tree: bool
+}
+
+pub const MOST: u64 = 260
+const FAR: u64 = 0xffffffffffffffff
+
+pub fn Graph.new(top: str) -> Graph {
+    let g = Graph { nodes: [], edges: [], sel: 0, heat: 0.0, skipped: 0, cx: 0.0, cy: 0.0, zoom: 1.0, fits: true, tree: true }
+    g.nodes.push(Node { path: top.clone(), rel: "", name: bloodfinder.names.leaf(top), folder: true, size: 0, up: 0, depth: 0, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, links: 0 })
+    g
+}
+
+/// Adds something inside the folder at `up`. Returns whether there was room.
+pub fn Graph.add(mut g: Graph, up: u64, name: str, folder: bool, size: u64) -> bool {
+    if g.nodes.len() >= MOST {
+        g.skipped += 1
+        return false
+    }
+    let path = bloodfinder.names.join(g.nodes[up].path, name)
+    let rel = if g.nodes[up].rel.is_empty() { name.clone() } else { bloodfinder.names.join(g.nodes[up].rel, name) }
+    let depth = g.nodes[up].depth + 1
+    g.edges.push(Edge { a: up, b: g.nodes.len(), link: false })
+    g.nodes.push(Node { path, rel, name: name.clone(), folder, size, up, depth, x: 0.0, y: 0.0, vx: 0.0, vy: 0.0, links: 0 })
+    true
+}
+
+/// Ties a file to those it refers to. `text` is what it holds.
+pub fn Graph.read(mut g: Graph, ix: bloodfinder.links.Index, node: u64, text: str) {
+    let from = g.nodes[node].rel.clone()
+    for r in bloodfinder.links.refs(text) {
+        let .Some(to) = ix.find(r, from) else { continue }
+        if to == node || g.nodes[to].folder { continue }
+        let e = Edge { a: node, b: to, link: true }
+        if g.edges.contains(e) { continue }
+        g.edges.push(e)
+        g.nodes[node].links += 1
+        g.nodes[to].links += 1
+    }
+}
+
+/// For `links.index`: every node's path, in the order of the nodes.
+pub fn Graph.paths(g: Graph) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in g.nodes { out.push(n.rel.clone()) }
+    out
+}
+
+/// Spreads the folders around the top like the hours of a clock, each with room for what it holds.
+/// From there the points need little time to settle, and the same folder always gives the same map.
+pub fn Graph.spread(mut g: Graph) {
+    let n = g.nodes.len()
+    let weight: Vec<f64> = Vec.filled(n, 1.0)
+    let i = n
+    while i > 1 {
+        i -= 1
+        let up = g.nodes[i].up
+        weight[up] = weight[up] + weight[i]
+    }
+    let start: Vec<f64> = Vec.filled(n, 0.0)
+    let wide: Vec<f64> = Vec.filled(n, 0.0)
+    let used: Vec<f64> = Vec.filled(n, 0.0)
+    wide[0] = 6.283185307
+    for k in 1..n {
+        let up = g.nodes[k].up
+        let share = wide[up] * weight[k] / std.num.max(weight[up] - 1.0, 1.0)
+        start[k] = start[up] + used[up]
+        wide[k] = share
+        used[up] = used[up] + share
+        let turn = start[k] + share / 2.0
+        let r = g.nodes[k].depth.to_f64() * 130.0
+        g.nodes[k].x = r * std.f64.cos(turn)
+        g.nodes[k].y = r * std.f64.sin(turn)
+    }
+    g.heat = 24.0
+}
+
+/// Moves every point a little. Returns whether they still move.
+pub fn Graph.settle(mut g: Graph) -> bool {
+    if g.heat <= 0.0 { return false }
+    let n = g.nodes.len()
+    for i in 0..n {
+        for j in i + 1..n {
+            let dx = g.nodes[i].x - g.nodes[j].x
+            let dy = g.nodes[i].y - g.nodes[j].y
+            let d2 = dx * dx + dy * dy
+            if d2 > 250000.0 { continue }
+            // Two points in one place part in a direction of their own.
+            if d2 < 0.01 {
+                dx = 0.1 + i.to_f64() * 0.01
+                dy = 0.1 - j.to_f64() * 0.01
+                d2 = dx * dx + dy * dy
+            }
+            let push = 2600.0 / d2
+            if push > 3.0 { push = 3.0 }
+            g.nodes[i].vx += dx * push
+            g.nodes[i].vy += dy * push
+            g.nodes[j].vx -= dx * push
+            g.nodes[j].vy -= dy * push
+        }
+    }
+    for e in g.edges {
+        let dx = g.nodes[e.b].x - g.nodes[e.a].x
+        let dy = g.nodes[e.b].y - g.nodes[e.a].y
+        let d = std.f64.sqrt(dx * dx + dy * dy) + 0.01
+        let rest = if e.link { 120.0 } else if g.nodes[e.b].folder { 110.0 } else { 62.0 }
+        let pull = (d - rest) / d * (if e.link { 0.04 } else { 0.22 })
+        g.nodes[e.a].vx += dx * pull
+        g.nodes[e.a].vy += dy * pull
+        g.nodes[e.b].vx -= dx * pull
+        g.nodes[e.b].vy -= dy * pull
+    }
+    let heat = g.heat
+    for v in mut g.nodes {
+        v.vx -= v.x * 0.012
+        v.vy -= v.y * 0.012
+        let speed = std.f64.sqrt(v.vx * v.vx + v.vy * v.vy) + 0.001
+        let step = if speed > heat { heat / speed } else { 1.0 }
+        v.x += v.vx * step
+        v.y += v.vy * step
+        v.vx = v.vx * step * 0.5
+        v.vy = v.vy * step * 0.5
+    }
+    g.heat = g.heat * 0.985
+    if g.heat < 0.4 { g.heat = 0.0 }
+    g.heat > 0.0
+}
+
+/// Selects the closest point in a direction. A point straight ahead wins over a nearer one to the side.
+pub fn Graph.go(mut g: Graph, dx: f64, dy: f64) -> bool {
+    let best = FAR
+    let least = 0.0
+    let here = (g.nodes[g.sel].x, g.nodes[g.sel].y)
+    for i in 0..g.nodes.len() {
+        if i == g.sel { continue }
+        let x = g.nodes[i].x - here.0
+        let y = g.nodes[i].y - here.1
+        let ahead = x * dx + y * dy
+        let aside = x * dy - y * dx
+        if aside < 0.0 { aside = 0.0 - aside }
+        if ahead <= 0.0 || aside > ahead * 2.0 { continue }
+        let cost = ahead + aside * 2.0
+        if best == FAR || cost < least {
+            best = i
+            least = cost
+        }
+    }
+    if best == FAR { return false }
+    g.sel = best
+    g.show()
+    true
+}
+
+/// Selects the next thing tied to `of` by a link, after the selected one; its folder's things when no
+/// link does.
+pub fn Graph.neighbor(mut g: Graph, of: u64, back: bool) -> bool {
+    let near = g.near(of)
+    if near.len() == 0 { return false }
+    let at = near.index_of(g.sel) catch { NotFound { .. } => FAR }
+    let n = near.len()
+    let next = if at == FAR { if back { n - 1 } else { 0 } } else if back { (at + n - 1) % n } else { (at + 1) % n }
+    g.sel = near[next]
+    g.show()
+    true
+}
+
+pub fn Graph.near(g: Graph, of: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for e in g.edges {
+        if !e.link { continue }
+        let other = if e.a == of { e.b } else if e.b == of { e.a } else { continue }
+        if !out.contains(other) { out.push(other) }
+    }
+    if out.len() > 0 { return out }
+    for e in g.edges {
+        if e.link { continue }
+        let other = if e.a == of { e.b } else if e.b == of { e.a } else { continue }
+        if !out.contains(other) { out.push(other) }
+    }
+    out
+}
+
+/// When zoomed in, brings the selected point to the middle.
+priv fn Graph.show(mut g: Graph) {
+    if g.fits { return }
+    g.cx = g.nodes[g.sel].x
+    g.cy = g.nodes[g.sel].y
+}
+
+pub fn Graph.scale(mut g: Graph, by: f64) {
+    g.fits = false
+    g.zoom = std.num.clamp(g.zoom * by, 0.08, 6.0)
+    g.show()
+}
+
+/// Sets the view so that all of it shows in `w` by `h`.
+pub fn Graph.fit(mut g: Graph, w: f64, h: f64) {
+    let x0 = 0.0
+    let x1 = 0.0
+    let y0 = 0.0
+    let y1 = 0.0
+    for n in g.nodes {
+        x0 = std.num.min(x0, n.x)
+        x1 = std.num.max(x1, n.x)
+        y0 = std.num.min(y0, n.y)
+        y1 = std.num.max(y1, n.y)
+    }
+    g.cx = (x0 + x1) / 2.0
+    g.cy = (y0 + y1) / 2.0
+    g.zoom = std.num.clamp(std.num.min((w - 140.0) / (x1 - x0 + 1.0), (h - 70.0) / (y1 - y0 + 1.0)), 0.08, 1.6)
+}
+
+/// The node drawn closest to a point of the view, if any is under it.
+pub fn Graph.hit(g: Graph, x: f64, y: f64) -> Option<u64> {
+    let best = FAR
+    let least = 400.0
+    for i in 0..g.nodes.len() {
+        let dx = (g.nodes[i].x - g.cx) * g.zoom - x
+        let dy = (g.nodes[i].y - g.cy) * g.zoom - y
+        let d = dx * dx + dy * dy
+        if d < least {
+            best = i
+            least = d
+        }
+    }
+    if best == FAR { .None } else { .Some(best) }
+}
+
+/// Selects the node with this path. Returns whether there is one.
+pub fn Graph.select(mut g: Graph, path: str) -> bool {
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].path == path {
+            g.sel = i
+            g.show()
+            return true
+        }
+    }
+    false
+}

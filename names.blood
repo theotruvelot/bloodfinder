@@ -1,0 +1,209 @@
+/// Paths and file names: splitting them, comparing them the way people do, and finding free ones.
+namespace bloodfinder.names
+
+priv fn last_slash(p: str) -> Option<u64> {
+    let i = p.len()
+    while i > 0 {
+        i -= 1
+        if p.byte(i) == '/' { return .Some(i) }
+    }
+    .None
+}
+
+/// The last part of a path; `/` for the root.
+pub fn leaf(p: str) -> str {
+    if p == "/" { return "/" }
+    if last_slash(p) is .Some(i) { p[i + 1..p.len()].clone() } else { p.clone() }
+}
+
+/// The folder that holds `p`; the root holds itself.
+pub fn parent(p: str) -> str {
+    if last_slash(p) is .Some(i) { if i == 0 { "/" } else { p[0..i].clone() } } else { "/" }
+}
+
+pub fn join(dir: str, name: str) -> str {
+    if dir.ends_with("/") { "$dir$name" } else { "$dir/$name" }
+}
+
+/// Whether `p` is `dir` or lies somewhere inside it.
+pub fn within(p: str, dir: str) -> bool {
+    if p == dir || dir == "/" { return true }
+    p.len() > dir.len() && p.starts_with(dir) && p.byte(dir.len()) == '/'
+}
+
+/// Where the extension's dot is, or the length. A leading dot hides a file and starts no extension.
+priv fn dot(name: str) -> u64 {
+    let i = name.len()
+    while i > 1 {
+        i -= 1
+        if name.byte(i) == '.' { return if i + 1 == name.len() { name.len() } else { i } }
+    }
+    name.len()
+}
+
+/// The extension in lower case, without its dot.
+pub fn ext(name: str) -> str {
+    let l = leaf(name)
+    let at = dot(l)
+    if at == l.len() { "" } else { l[at + 1..l.len()].lower() }
+}
+
+pub fn stem(name: str) -> str { name[0..dot(name)].clone() }
+
+/// Why a file can't have this name, if it can't.
+pub fn wrong(name: str) -> Option<str> {
+    if name.trim().is_empty() { return .Some("un nom ne peut pas être vide") }
+    if name == "." || name == ".." { return .Some("« $name » est réservé") }
+    if name.contains("/") { return .Some("un nom ne peut pas contenir « / »") }
+    if name.len() > 255 { return .Some("ce nom est trop long") }
+    for i in 0..name.len() { if name.byte(i) < 32 { return .Some("un nom ne peut pas contenir de caractère invisible") } }
+    .None
+}
+
+/// `name`, or `name 2`, `name 3`… when `taken` says there's one already.
+pub fn free(name: str, folder: bool, taken: (str) -> bool) -> str {
+    if !taken(name) { return name.clone() }
+    let at = if folder { name.len() } else { dot(name) }
+    let n: u64 = 2
+    while true {
+        let next = "${name[0..at]} $n${name[at..name.len()]}"
+        if !taken(next) { return next }
+        n += 1
+    }
+    name.clone()
+}
+
+/// Text for comparing: lower case and without accents, whether they are part of a letter or follow it
+/// (macOS writes both).
+pub fn fold(s: str) -> str {
+    let out = ""
+    for c in s.lower().chars() {
+        if c >= 0x300 && c <= 0x36f { continue }
+        out.push(plain(c))
+    }
+    out
+}
+
+priv fn plain(c: u32) -> str {
+    if c < 0x80 { return std.text.from_utf8_slice([c.to_u8()]) ?? "" }
+    if c >= 0xe0 && c <= 0xe5 { return "a" }
+    if c == 0xe7 { return "c" }
+    if c >= 0xe8 && c <= 0xeb { return "e" }
+    if c >= 0xec && c <= 0xef { return "i" }
+    if c == 0xf1 { return "n" }
+    if c >= 0xf2 && c <= 0xf6 || c == 0xf8 { return "o" }
+    if c >= 0xf9 && c <= 0xfc { return "u" }
+    if c == 0xfd || c == 0xff { return "y" }
+    if c == 0xe6 { return "ae" }
+    if c == 0x153 { return "oe" }
+    // macOS types this apostrophe by itself.
+    if c == 0x2019 { return "'" }
+    char_text(c)
+}
+
+pub fn char_text(c: u32) -> str {
+    let b: Vec<u8> = []
+    if c < 0x80 { b.push(c.to_u8()) } else if c < 0x800 {
+        b.push((0xc0 | c >> 6).to_u8())
+        b.push((0x80 | c & 0x3f).to_u8())
+    } else if c < 0x10000 {
+        b.push((0xe0 | c >> 12).to_u8())
+        b.push((0x80 | c >> 6 & 0x3f).to_u8())
+        b.push((0x80 | c & 0x3f).to_u8())
+    } else {
+        b.push((0xf0 | c >> 18).to_u8())
+        b.push((0x80 | c >> 12 & 0x3f).to_u8())
+        b.push((0x80 | c >> 6 & 0x3f).to_u8())
+        b.push((0x80 | c & 0x3f).to_u8())
+    }
+    std.text.from_utf8_slice(b) ?? "?"
+}
+
+priv fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// Orders folded names so that `photo 2` comes before `photo 10`.
+pub fn compare(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let x = a.byte(i)
+        let y = b.byte(j)
+        if digit(x) && digit(y) {
+            while i < a.len() && a.byte(i) == '0' { i += 1 }
+            while j < b.len() && b.byte(j) == '0' { j += 1 }
+            let p = i
+            let q = j
+            while i < a.len() && digit(a.byte(i)) { i += 1 }
+            while j < b.len() && digit(b.byte(j)) { j += 1 }
+            if i - p != j - q { return (i - p).cmp(j - q) }
+            for k in 0..i - p { if a.byte(p + k) != b.byte(q + k) { return a.byte(p + k).cmp(b.byte(q + k)) } }
+            continue
+        }
+        if x != y { return x.cmp(y) }
+        i += 1
+        j += 1
+    }
+    (a.len() - i).cmp(b.len() - j)
+}
+
+/// Text that is safe to show: a name may hold line breaks, or marks that make it read backwards and
+/// look like another one.
+pub fn clean(s: str) -> str {
+    let bad = false
+    for c in s.chars() { if hidden_char(c) { bad = true } }
+    if !bad { return s.clone() }
+    let out = ""
+    for c in s.chars() { out.push(if hidden_char(c) { "�" } else { char_text(c) }) }
+    out
+}
+
+priv fn hidden_char(c: u32) -> bool {
+    c < 32 || c >= 0x7f && c < 0xa0 || c >= 0x200b && c <= 0x200f && c != 0x200d || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff
+}
+
+/// A size as `12 o`, `3,4 ko`, `1,2 Go`, in steps of 1000 like Finder.
+pub fn size(n: u64) -> str {
+    if n < 1000 { return "$n o" }
+    let unit: u64 = 1000
+    for name in ["ko", "Mo", "Go"] {
+        // Rounding must not give 1000 of a unit.
+        if n < unit * 1000 - unit / 2 { return amount(n, unit, name) }
+        unit *= 1000
+    }
+    amount(n, unit, "To")
+}
+
+priv fn amount(n: u64, unit: u64, name: str) -> str {
+    let tenths = (n + unit / 20) / (unit / 10)
+    if tenths >= 100 || tenths % 10 == 0 { return "${(n + unit / 2) / unit} $name" }
+    "${tenths / 10},${tenths % 10} $name"
+}
+
+/// `~` in place of the home folder.
+pub fn short(p: str, home: str) -> str {
+    if home.is_empty() || !within(p, home) { return p.clone() }
+    if p == home { "~" } else { "~${p[home.len()..p.len()]}" }
+}
+
+/// An absolute path from what someone typed: `~`, `..` and relative paths work, and `..` is taken away
+/// before anything looks at the disk.
+pub fn absolute(typed: str, dir: str, home: str) -> str {
+    let full = if typed == "~" || typed.starts_with("~/") { "$home${typed[1..typed.len()]}" } else if typed.starts_with("/") { typed.clone() } else { "$dir/$typed" }
+    let parts: Vec<str> = []
+    for p in full.split("/") {
+        if p.is_empty() || p == "." { continue }
+        if p == ".." { let _ = parts.try_pop() } else { parts.push(p.clone()) }
+    }
+    "/${std.text.join(parts, "/")}"
+}
+
+/// A date as `28/12/2026 14:03`. `offset` is local time's distance from UTC, in seconds.
+pub fn date(ns: i64, offset: i64) -> str {
+    let s = std.i64.div_floor(ns, 1000000000) + offset
+    let day = std.i64.div_floor(s, 86400)
+    let left = s - day * 86400
+    let d = std.time.civil_from_days(day)
+    "${two(d.day.to_i64())}/${two(d.month.to_i64())}/${d.year} ${two(left / 3600)}:${two(left / 60 % 60)}"
+}
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }

@@ -1,0 +1,85 @@
+/// One line of text being typed.
+namespace bloodfinder.field
+
+pub struct Field {
+    text: str
+    caret: u64
+    /// The other end of the selected text; the same as `caret` when there's none.
+    from: u64
+}
+
+pub fn Field.new(text: str) -> Field { Field { text: text.clone(), caret: text.len(), from: text.len() } }
+
+/// Starts with `text`, of which the first `n` bytes are selected.
+pub fn Field.picked(text: str, n: u64) -> Field { Field { text: text.clone(), caret: n, from: 0 } }
+
+pub fn Field.insert(mut f: Field, s: str) {
+    let line = s.replace("\r", "").replace("\n", " ")
+    f.drop()
+    let next = "${f.text[0..f.caret]}$line${f.text[f.caret..f.text.len()]}"
+    f.text = next
+    f.caret += line.len()
+    f.from = f.caret
+}
+
+/// Deletes the selected text. Returns whether there was some.
+priv fn Field.drop(mut f: Field) -> bool {
+    let a = std.num.min(f.caret, f.from)
+    let b = std.num.max(f.caret, f.from)
+    if a == b { return false }
+    let next = "${f.text[0..a]}${f.text[b..f.text.len()]}"
+    f.text = next
+    f.caret = a
+    f.from = a
+    true
+}
+
+priv fn Field.before(f: Field) -> u64 { if f.caret == 0 { 0 } else { std.text.prev_grapheme(f.text, f.caret) } }
+priv fn Field.after(f: Field) -> u64 { if f.caret >= f.text.len() { f.text.len() } else { std.text.next_grapheme(f.text, f.caret) } }
+
+priv fn Field.word(f: Field) -> u64 {
+    let i = f.caret
+    while i > 0 && gap(f.text.byte(i - 1)) { i -= 1 }
+    while i > 0 && !gap(f.text.byte(i - 1)) { i -= 1 }
+    i
+}
+
+priv fn gap(b: u8) -> bool { b == ' ' || b == '/' || b == '-' || b == '_' || b == '.' }
+
+/// Handles a key. Returns whether it was one for typing.
+pub fn Field.key(mut f: Field, key: str) -> bool {
+    match key {
+        "left" => f.caret = f.before(),
+        "right" => f.caret = f.after(),
+        "Alt+left" => f.caret = f.word(),
+        "Cmd+left" | "home" | "Ctrl+a" => f.caret = 0,
+        "Cmd+right" | "end" | "Ctrl+e" => f.caret = f.text.len(),
+        "Shift+left" => {
+            f.caret = f.before()
+            return true
+        },
+        "Shift+right" => {
+            f.caret = f.after()
+            return true
+        },
+        "Cmd+a" => {
+            f.from = 0
+            f.caret = f.text.len()
+            return true
+        },
+        "backspace" | "Alt+backspace" | "Ctrl+w" | "Cmd+backspace" | "Ctrl+u" | "delete" => {
+            if f.caret == f.from {
+                f.from = match key {
+                    "backspace" => f.before(),
+                    "delete" => f.after(),
+                    "Alt+backspace" | "Ctrl+w" => f.word(),
+                    _ => 0,
+                }
+            }
+            let _ = f.drop()
+        },
+        _ => return false,
+    }
+    f.from = f.caret
+    true
+}

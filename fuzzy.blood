@@ -1,0 +1,50 @@
+/// Fuzzy search: the letters of the query, in order, with others between them.
+namespace bloodfinder.fuzzy
+
+/// How well a folded path fits a folded query; `.None` when it doesn't. Words of the query may match
+/// in any order, and a match in the file's own name counts more than one in its folders.
+pub fn score(query: str, path: str) -> Option<i64> {
+    let total: i64 = 0
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == '/' && i + 1 < path.len() { from = i + 1 } }
+    for word in query.split(" ") {
+        if word.is_empty() { continue }
+        if one(word, path, from) is .Some(s) { total += s + 40 } else if one(word, path, 0) is .Some(s) { total += s } else { return .None }
+    }
+    .Some(total - path.len().to_i64() / 4)
+}
+
+/// Finds where the word ends when matched as early as possible, walks back from there for the
+/// tightest fit, and scores that.
+priv fn one(word: [u8], path: [u8], from: u64) -> Option<i64> {
+    let q: u64 = 0
+    let i = from
+    while i < path.len() && q < word.len() {
+        if path[i] == word[q] { q += 1 }
+        i += 1
+    }
+    if q < word.len() { return .None }
+    let end = i
+    while q > 0 {
+        i -= 1
+        if path[i] == word[q - 1] { q -= 1 }
+    }
+    let s: i64 = 0
+    let run = false
+    for k in i..end {
+        if q < word.len() && path[k] == word[q] {
+            s += 10
+            if run { s += 8 }
+            if k == from { s += 14 } else if starts_word(path[k - 1]) { s += 10 }
+            q += 1
+            run = true
+        } else {
+            s -= 1
+            run = false
+        }
+    }
+    if end - i == word.len() && i == from && (end == path.len() || path[end] == '.') { s += 30 }
+    .Some(s)
+}
+
+priv fn starts_word(before: u8) -> bool { before == '/' || before == '_' || before == '-' || before == ' ' || before == '.' }

@@ -1,0 +1,1067 @@
+/// The app itself: what each key does, and what goes on meanwhile. It draws nothing and calls macOS
+/// only through `disk` and `desk`, so the tests run all of it.
+namespace bloodfinder.app
+
+pub bundle World = { std.sys.Fs, bloodfinder.disk.Disk, bloodfinder.desk.Desk }
+
+/// What a line being typed is for.
+@derive(Copy, Eq, Show)
+pub enum Ask { Rename, File, Folder, Filter, Goto }
+
+/// What covers the list.
+@derive(Copy, Eq, Show)
+pub enum Over { Nothing, Asking { what: Ask }, Finding, Commands, With, Help, Agent, Card { n: u64 } }
+
+/// What the last column shows.
+pub struct Peek { path: str, text: str, list: Vec<bloodfinder.tab.Entry>, picture: bool, error: str }
+
+pub struct App {
+    c: bloodfinder.config.Config
+    home: str
+    conf: str
+    tabs: Vec<bloodfinder.tab.Tab>
+    tab: u64
+    order: bloodfinder.tab.Order
+    /// What was cut, until it's pasted.
+    cut: Vec<str>
+    /// Keys of an unfinished shortcut, and the number typed before it.
+    pressed: Vec<str>
+    count: u64
+    over: Over
+    field: bloodfinder.field.Field
+    pick: u64
+    scroll: f64
+    /// The search and the graph on show, if any: none or one of each.
+    search: Vec<bloodfinder.search.Search>
+    atlas: Vec<bloodfinder.atlas.Atlas>
+    /// For opening with an app: the apps, and whether it's for the folder on show, not for what is chosen.
+    programs: Vec<bloodfinder.programs.Program>
+    whole: bool
+    /// The extension that what is to open shares, or nothing: then no app can be kept for it.
+    kind: str
+    /// Where `neighbor` turns around.
+    pivot: u64
+    big: bool
+    note: str
+    bad: bool
+    history: bloodfinder.ops.History
+    job: Option<bloodfinder.ops.Job>
+    /// The folder that holds the current one, and what is under the cursor.
+    up: bloodfinder.tab.Tab
+    peek: Peek
+    proposals: Vec<bloodfinder.agent.Proposal>
+    /// The last change of the folder on show, to see new ones.
+    stamp: i64
+    /// The files on disk may differ from the pictures kept.
+    stale: bool
+    toured: bool
+    quit: bool
+}
+
+/// How long an agent waits for the user: four minutes.
+const PATIENCE: u64 = 240000000000
+const NOWHERE: u64 = 0xffffffffffffffff
+
+pub fn App.new(settings: str, conf: str, home: str, start: str, toured: bool) -> App needs { World } {
+    let c = bloodfinder.config.parse(settings)
+    let order = bloodfinder.tab.Order { hidden: c.hidden, folders_first: c.folders_first, sort: c.sort.clone() }
+    let a = App {
+        c, home: home.clone(), conf: conf.clone(), tabs: [bloodfinder.tab.Tab.new()], tab: 0, order, cut: [], pressed: [], count: 0
+        over: if toured { .Nothing } else { .Card { n: 0 } }, field: bloodfinder.field.Field.new(""), pick: 0, scroll: 0.0
+        search: [], atlas: [], programs: [], whole: false, kind: "", pivot: NOWHERE, big: false, note: "", bad: false
+        history: bloodfinder.ops.History.new(), job: .None, up: bloodfinder.tab.Tab.new(), peek: blank(""), proposals: []
+        stamp: 0, stale: false, toured, quit: false
+    }
+    a.visit(start)
+    if a.c.errors.len() > 0 { a.say_settings() }
+    a
+}
+
+priv fn blank(path: str) -> Peek { Peek { path: path.clone(), text: "", list: [], picture: false, error: "" } }
+
+pub fn App.say(mut a: App, text: str) {
+    a.note = text.clone()
+    a.bad = false
+}
+
+pub fn App.warn(mut a: App, text: str) {
+    a.note = text.clone()
+    a.bad = true
+}
+
+priv fn App.say_settings(mut a: App) {
+    let more = if a.c.errors.len() > 1 { " (et ${a.c.errors.len() - 1} autres)" } else { "" }
+    a.warn("Réglages : ${a.c.errors[0]}$more")
+}
+
+pub fn App.here(a: App) -> str { a.tabs[a.tab].dir.clone() }
+
+/// What `path` is, following links.
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    if st.kind == .Dir { return true }
+    if st.kind != .Symlink { return false }
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    let end = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => return false }
+    end.kind == .Dir
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } {
+    let _ = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    true
+}
+
+/// What is in a folder, or why it can't be read.
+pub fn entries(dir: str) -> (Vec<bloodfinder.tab.Entry>, str) needs { std.sys.Fs } {
+    let out: Vec<bloodfinder.tab.Entry> = []
+    let list = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind, .. } => return (out, match kind {
+            .Denied => "macOS ne laisse pas bloodfinder lire ce dossier. Réglages Système > Confidentialité et sécurité > Fichiers et dossiers.",
+            .NotFound => "Ce dossier n'existe plus.",
+            _ => "Ce dossier ne peut pas être lu.",
+        })
+    }
+    for e in list {
+        let path = bloodfinder.names.join(dir, e.name)
+        let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+        let link = st.kind == .Symlink
+        let folder = (st.kind == .Dir || link && is_folder(path)) && !bloodfinder.walk.bundle_name(e.name)
+        out.push(bloodfinder.tab.Entry.new(e.name, folder, link, st.len, st.modified.ns))
+    }
+    (out, "")
+}
+
+fn stamp_of(dir: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat(dir) catch { std.sys.IoError { .. } => return 0 }
+    st.modified.ns
+}
+
+/// Shows a folder in the current tab.
+fn App.show(mut a: App, dir: str) needs { World } {
+    a.stamp = stamp_of(dir)
+    let (list, error) = entries(dir)
+    a.tabs[a.tab].load(dir, list, error, a.order)
+    if dir == "/" { a.up = bloodfinder.tab.Tab.new() } else {
+        let over = bloodfinder.names.parent(dir)
+        let (more, why) = entries(over)
+        a.up.load(over, more, why, a.order)
+        let _ = a.up.select(bloodfinder.names.leaf(dir))
+    }
+    a.peek = blank("")
+}
+
+/// Goes to a folder, or to a file in its folder.
+pub fn App.visit(mut a: App, path: str) needs { World } {
+    let folder = is_folder(path)
+    if !folder && !exists(path) {
+        a.warn("${bloodfinder.names.clean(bloodfinder.names.short(path, a.home))} n'existe pas")
+        // The first folder must be one.
+        if a.here().is_empty() { a.show("/") }
+        return
+    }
+    let dir = if folder && !bloodfinder.walk.bundle_name(path) { path.clone() } else { bloodfinder.names.parent(path) }
+    a.tabs[a.tab].leave(dir)
+    a.show(dir)
+    a.atlas = []
+    a.big = false
+    if dir != path {
+        let _ = a.tabs[a.tab].select(bloodfinder.names.leaf(path)) || a.reveal_hidden(bloodfinder.names.leaf(path))
+    }
+}
+
+/// Hidden files come into view when something leads to one.
+fn App.reveal_hidden(mut a: App, name: str) -> bool {
+    if a.order.hidden { return false }
+    a.order.hidden = true
+    a.tabs[a.tab].arrange(a.order)
+    a.tabs[a.tab].select(name)
+}
+
+/// Reads the folder on show again.
+pub fn App.refresh(mut a: App) needs { World } {
+    let dir = a.here()
+    // The folder itself may be gone.
+    while !is_folder(dir) && dir != "/" { dir = bloodfinder.names.parent(dir) }
+    a.show(dir)
+    a.stale = true
+}
+
+/// Refreshes when the folder changed since it was read, and lets old proposals go.
+pub fn App.check(mut a: App) needs { World } {
+    let now = std.perf.now_ns()
+    for p in a.proposals.clone() {
+        if p.until > now { continue }
+        a.gone(p.id)
+        bloodfinder.desk.Desk.reply(p.id, bloodfinder.agent.answer(false, "L'utilisateur n'a pas répondu. Rien n'a changé."))
+    }
+    if a.job is .Some(_) { return }
+    if stamp_of(a.here()) != a.stamp { a.refresh() }
+}
+
+/// The paths that commands act on.
+pub fn App.targets(a: App) -> Vec<str> {
+    if a.mapped() {
+        let i = a.atlas[0].graph.sel
+        return if i == 0 { [] } else { [a.atlas[0].graph.nodes[i].path.clone()] }
+    }
+    a.tabs[a.tab].targets()
+}
+
+/// What is under the cursor.
+pub fn App.focus(a: App) -> str {
+    if a.mapped() { a.atlas[0].graph.nodes[a.atlas[0].graph.sel].path.clone() } else { a.tabs[a.tab].path() }
+}
+
+/// Starts the graph of the folder on show.
+fn App.map(mut a: App) {
+    a.atlas = [bloodfinder.atlas.Atlas.new(a.here(), a.c.ignore, a.order.hidden)]
+    a.pivot = NOWHERE
+}
+
+/// Whether the graph shows in place of the list.
+pub fn App.mapped(a: App) -> bool { a.atlas.len() > 0 }
+
+pub fn App.typing(a: App) -> bool { a.over is .Asking { .. } | .Finding | .Commands | .With }
+
+// Keys
+
+pub fn App.event(mut a: App, e: bloodfinder.window.Event) needs { World } {
+    match e {
+        .Quit => a.leave(),
+        .Type { text } => if a.typing() {
+            a.field.insert(text)
+            a.typed()
+        } else { a.key(if text == " " { "space" } else { text.lower() }) },
+        .Scroll { by } => a.wheel(by),
+        // The window's own places are `view`'s business.
+        .Click { .. } => {},
+        .Key { chord } => a.key(chord),
+    }
+}
+
+fn App.leave(mut a: App) {
+    if a.job is .Some(j) { a.warn("« ${j.title} » n'est pas fini. Échap l'arrête.") } else { a.quit = true }
+}
+
+fn App.wheel(mut a: App, by: f64) {
+    if a.over is .Help | .Agent {
+        a.scroll = std.num.max(a.scroll - by, 0.0)
+        return
+    }
+    a.scroll -= by
+    let rows = (a.scroll / 24.0).to_i64()
+    if rows == 0 { return }
+    a.scroll -= rows.to_f64() * 24.0
+    if a.over is .Finding | .Commands | .With { a.move_pick(rows, false) } else if a.over is .Nothing && !a.mapped() { a.tabs[a.tab].step(rows, false) }
+}
+
+fn App.key(mut a: App, chord: str) needs { World } {
+    a.note = ""
+    match a.over {
+        .Card { n } => return a.card_key(chord, n),
+        .Help => {
+            match chord {
+                "down" | "j" => a.scroll += 48.0,
+                "up" | "k" => a.scroll = std.num.max(a.scroll - 48.0, 0.0),
+                "space" | "pagedown" | "Ctrl+d" => a.scroll += 400.0,
+                "pageup" | "Ctrl+u" => a.scroll = std.num.max(a.scroll - 400.0, 0.0),
+                _ => a.close(),
+            }
+            return
+        },
+        .Agent => return a.agent_key(chord),
+        .Asking { .. } | .Finding | .Commands | .With => return a.line_key(chord),
+        .Nothing => {},
+    }
+    if a.pressed.len() == 0 && chord == "esc" {
+        if a.job is .Some(_) {
+            bloodfinder.disk.Disk.stop()
+            return
+        }
+        if a.big {
+            a.big = false
+            return
+        }
+        if a.count > 0 {
+            a.count = 0
+            return
+        }
+    }
+    // `5j` goes down five times.
+    if a.pressed.len() == 0 && chord.len() == 1 && (chord.byte(0) >= '1' && chord.byte(0) <= '9' || chord == "0" && a.count > 0) {
+        a.count = std.num.min(a.count * 10 + (chord.byte(0) - '0').to_u64(), 9999)
+        return
+    }
+    if chord == "esc" && a.pressed.len() > 0 {
+        a.pressed = []
+        a.count = 0
+        return
+    }
+    a.pressed.push(chord.clone())
+    match a.c.find(a.pressed) {
+        .More => {},
+        .Nothing => {
+            if a.pressed.len() > 1 { a.warn("${bloodfinder.config.shown_all(a.pressed)} ne fait rien. ${a.c.keys("help")} montre les raccourcis.") }
+            a.pressed = []
+            a.count = 0
+        },
+        .Act { action, arg } => {
+            let n = std.num.max(a.count, 1)
+            a.pressed = []
+            a.count = 0
+            a.act(action, arg, n)
+        },
+    }
+}
+
+fn App.close(mut a: App) {
+    a.over = .Nothing
+    a.search = []
+    a.programs = []
+    a.scroll = 0.0
+    a.pick = 0
+}
+
+fn App.card_key(mut a: App, chord: str, n: u64) needs { World } {
+    let last = bloodfinder.tour.cards(a.c).len() - 1
+    match chord {
+        "esc" => {
+            a.toured = true
+            a.close()
+        },
+        "left" | "backspace" | "h" => if n > 0 { a.over = .Card { n: n - 1 } },
+        "return" | "right" | "space" | "l" => if n < last { a.over = .Card { n: n + 1 } } else {
+            a.toured = true
+            a.close()
+        },
+        _ => {},
+    }
+}
+
+/// Moves in a list of choices. `around` goes from its end to its start, and back.
+fn App.move_pick(mut a: App, by: i64, around: bool) {
+    let was = a.pick
+    let n = if a.over is .Commands { a.commands().len() } else if a.over is .With { a.matching().len() } else if a.search.len() > 0 { a.search[0].hits.len() } else { 0 }
+    a.pick = if n == 0 { 0 } else { std.num.clamp(a.pick.to_i64() + by, 0, n.to_i64() - 1).to_u64() }
+    if around && n > 0 && a.pick == was { a.pick = if by > 0 { 0 } else { n - 1 } }
+}
+
+fn App.line_key(mut a: App, chord: str) needs { World } {
+    if a.over is .Finding | .Commands | .With {
+        let by: i64 = match chord { "down" | "Ctrl+n" | "Ctrl+j" => 1, "up" | "Ctrl+p" | "Ctrl+k" => 0 - 1, "pagedown" => 10, "pageup" => 0 - 10, _ => 0 }
+        if by != 0 { return a.move_pick(by, by == 1 || by == 0 - 1) }
+    }
+    match chord {
+        "esc" => {
+            if a.over is .Asking { what: .Filter } {
+                a.tabs[a.tab].filter = ""
+                a.tabs[a.tab].arrange(a.order)
+            }
+            a.close()
+        },
+        "return" => a.accept(),
+        "tab" => if a.over is .Asking { what: .Goto } { a.complete() } else if a.over is .With && a.targets().len() > 0 {
+            a.whole = !a.whole
+            a.pick = 0
+            a.list_programs()
+        },
+        "Cmd+return" => if a.over is .With { a.always() } else { a.accept() },
+        "Cmd+v" => {
+            a.field.insert(bloodfinder.desk.Desk.clip_read())
+            a.typed()
+        },
+        "Cmd+c" => bloodfinder.desk.Desk.clip_text(a.field.text),
+        "Cmd+q" => a.leave(),
+        _ => {
+            // While a filter is typed, the arrows still move in what it leaves.
+            if a.over is .Asking { what: .Filter } && (chord == "down" || chord == "up") { return a.tabs[a.tab].walk(if chord == "down" { 1 } else { 0 - 1 }) }
+            if a.field.key(chord) { a.typed() }
+        },
+    }
+}
+
+/// The text of the field changed.
+fn App.typed(mut a: App) {
+    match a.over {
+        .Asking { what: .Filter } => {
+            a.tabs[a.tab].filter = a.field.text.clone()
+            a.tabs[a.tab].arrange(a.order)
+        },
+        .Finding => {
+            a.pick = 0
+            let text = a.field.text.clone()
+            if a.search.len() > 0 { a.search[0].ask(text) }
+        },
+        .Commands | .With => a.pick = 0,
+        _ => {},
+    }
+}
+
+fn App.ask(mut a: App, what: Ask, text: str, chosen: u64) {
+    a.over = .Asking { what }
+    a.field = bloodfinder.field.Field.picked(text, chosen)
+}
+
+/// Return was pressed in a field.
+fn App.accept(mut a: App) needs { World } {
+    let text = a.field.text.clone()
+    match a.over {
+        .Asking { what: .Filter } => a.close(),
+        .Asking { what: .Goto } => {
+            a.close()
+            if !text.trim().is_empty() { a.visit(bloodfinder.names.absolute(text.trim(), a.here(), a.home)) }
+        },
+        .Asking { what } => {
+            if bloodfinder.names.wrong(text) is .Some(why) { return a.warn(why) }
+            let from = a.focus()
+            let dir = if what == .Rename { bloodfinder.names.parent(from) } else { a.place() }
+            let to = bloodfinder.names.join(dir, text)
+            if what == .Rename && to == from { return a.close() }
+            // `A` in place of `a` is the same file on most disks, and `disk` sorts that out.
+            if exists(to) && !(what == .Rename && to.lower() == from.lower()) { return a.warn("« ${bloodfinder.names.clean(text)} » existe déjà") }
+            a.close()
+            let shown = bloodfinder.names.clean(text)
+            match what {
+                .Rename => a.run("Renommer en « $shown »", [.Move { from, to }], 0),
+                .Folder => a.run("Créer « $shown »", [.Folder { path: to }], 0),
+                _ => a.run("Créer « $shown »", [.File { path: to }], 0),
+            }
+        },
+        .Finding => {
+            if a.search.len() == 0 { return a.close() }
+            if a.pick >= a.search[0].hits.len() { return }
+            let path = a.search[0].full(a.search[0].hits[a.pick])
+            a.close()
+            a.visit(path)
+        },
+        .Commands => {
+            let list = a.commands()
+            if a.pick >= list.len() { return }
+            let b = list[a.pick].clone()
+            a.close()
+            a.act(b.action, b.arg, 1)
+        },
+        .With => {
+            let list = a.matching()
+            if a.pick >= list.len() { return }
+            let p = list[a.pick].clone()
+            let aims = a.aims()
+            a.close()
+            a.open_in(aims, p.path, p.name)
+        },
+        _ => {},
+    }
+}
+
+/// Completes the path being typed as far as it's sure.
+fn App.complete(mut a: App) needs { World } {
+    let full = bloodfinder.names.absolute(a.field.text, a.here(), a.home)
+    let typed = a.field.text
+    let within = typed.is_empty() || typed.ends_with("/") || typed == "~"
+    let dir = if within { full.clone() } else { bloodfinder.names.parent(full) }
+    let start = if within { "" } else { bloodfinder.names.fold(bloodfinder.names.leaf(full)) }
+    let (list, _) = entries(dir)
+    let same = ""
+    let n: u64 = 0
+    let folder = false
+    for e in list {
+        if !e.fold.starts_with(start) || e.hidden() && !start.starts_with(".") { continue }
+        n += 1
+        if n == 1 {
+            same = e.name.clone()
+            folder = e.folder
+        } else {
+            let at: u64 = 0
+            while at < same.len() && at < e.name.len() {
+                let next = std.text.next_grapheme(same, at)
+                if next > e.name.len() || !e.name.starts_with(same[0..next]) { break }
+                at = next
+            }
+            same = same[0..at].clone()
+        }
+    }
+    if n == 0 { return a.warn("rien ne commence par là") }
+    if same.len() < start.len() { return }
+    let done = bloodfinder.names.join(dir, same)
+    a.field = bloodfinder.field.Field.new("${bloodfinder.names.short(done, a.home)}${if n == 1 && folder { "/" } else { "" }}")
+}
+
+/// Every action with its keys, best first for what is typed.
+pub fn App.commands(a: App) -> Vec<Command> {
+    let out: Vec<Command> = []
+    let seen: Set<str> = Set.new()
+    let q = bloodfinder.names.fold(a.field.text)
+    let all = bloodfinder.config.actions()
+    for b in a.c.binds {
+        let id = "${b.action} ${b.arg}"
+        if !seen.insert(id) { continue }
+        for k in all { if k.name == b.action { out.push(command(k, b.arg, bloodfinder.config.shown_all(b.keys), q)) } }
+    }
+    for k in all { if !k.needs && !seen.contains("${k.name} ") { out.push(command(k, "", "", q)) } }
+    out.retain { c => c.score > 0 - 1000000 && c.action != "commands" }
+    out.sort_by { x, y => y.score.cmp(x.score) }
+    out
+}
+
+pub struct Command { action: str, arg: str, title: str, keys: str, score: i64 }
+
+priv fn command(k: bloodfinder.config.Action, arg: str, keys: str, q: str) -> Command {
+    let title = if arg.is_empty() { k.text.replace("…", "") } else { "${k.text.replace("…", "")} ${match arg { "name" => "nom", "size" => "taille", "kind" => "type", _ => arg }}" }
+    let score = if q.is_empty() { 0i64 } else { bloodfinder.fuzzy.score(q, bloodfinder.names.fold(title)) ?? (0i64 - 1000000) }
+    Command { action: k.name.clone(), arg: arg.clone(), title, keys: keys.clone(), score }
+}
+
+/// What "open with" is about.
+pub fn App.aims(a: App) -> Vec<str> {
+    let paths = a.targets()
+    if a.whole || paths.len() == 0 { [a.here()] } else { paths }
+}
+
+/// The apps that fit what is typed.
+pub fn App.matching(a: App) -> Vec<bloodfinder.programs.Program> { bloodfinder.programs.matching(a.programs, a.field.text) }
+
+/// The app that the settings name for the files `a.kind`.
+pub fn App.chosen(a: App) -> str { if a.kind.is_empty() { "" } else { a.c.apps.lookup(a.kind) ?? "" } }
+
+fn App.list_programs(mut a: App) needs { World } {
+    let aims = a.aims()
+    a.kind = kind_of(aims[0])
+    for p in aims { if kind_of(p) != a.kind { a.kind = "" } }
+    a.programs = bloodfinder.programs.all(aims[0], a.home, a.chosen())
+}
+
+/// The extension that an app can be kept for. A plain folder has none: it opens here.
+priv fn kind_of(p: str) -> str needs { std.sys.Fs } { if is_folder(p) && !bloodfinder.walk.bundle_name(p) { "" } else { bloodfinder.names.ext(p).lower() } }
+
+/// Opens with the app under the cursor and keeps it for all files of that kind, or drops it if it was kept.
+fn App.always(mut a: App) needs { World } {
+    let list = a.matching()
+    if a.pick >= list.len() { return }
+    let p = list[a.pick].clone()
+    let kind = a.kind.clone()
+    if kind.is_empty() { return a.warn("une app par défaut se choisit pour des fichiers d'un même type") }
+    let aims = a.aims()
+    let drop = !a.chosen().is_empty() && p.called(a.chosen())
+    if a.keep_app(kind, if drop { "" } else { p.path }) is .Some(why) { return a.warn(why) }
+    a.close()
+    if drop { return a.say("app oubliée pour les .$kind") }
+    a.open_in(aims, p.path, p.name)
+    if !a.bad { a.say("les .$kind s'ouvrent dans ${p.name}") }
+}
+
+/// Writes an app for a kind of file in the settings. Returns what went wrong, if anything.
+fn App.keep_app(mut a: App, kind: str, app: str) -> Option<str> needs { World } {
+    // The settings that ship are inside the app, which must stay as it is.
+    let to = if a.conf.contains(".app/Contents/") { bloodfinder.names.join(a.home, ".config/bloodfinder/bloodfinder.conf") } else { a.conf.clone() }
+    let failed = "impossible d'écrire dans ${bloodfinder.names.short(to, a.home)}"
+    let old = std.sys.Fs.read_text(a.conf) catch { _ => return .Some("${a.conf} est illisible") }
+    let new = try { bloodfinder.config.with_app(old, kind, app)? } catch { bloodfinder.config.Bad { why } => return .Some(why) }
+    std.sys.Fs.make_dir_all(bloodfinder.names.parent(to)) catch { std.sys.IoError { .. } => return .Some(failed) }
+    // The settings may be a link to a file kept elsewhere. Written aside first, they are never half there.
+    let real = std.sys.Fs.resolve(to) catch { std.sys.IoError { .. } => to.clone() }
+    let (_, seed) = std.sys.Fs.temp_seed("bloodfinder")
+    let aside = "$real.$seed"
+    try {
+        std.sys.Fs.write(aside, std.bytes.of_str(new))?
+        std.sys.Fs.rename(aside, real)?
+    } catch { std.sys.IoError { .. } => {
+        std.sys.Fs.remove(aside) catch { std.sys.IoError { .. } => {} }
+        return .Some(failed)
+    } }
+    a.conf = to
+    // Only this changes now: the rest of the file waits for `reload`, as always.
+    if app.is_empty() { let _ = a.c.apps.remove(kind) } else { a.c.apps.insert(kind.clone(), app.clone()) }
+    .None
+}
+
+fn App.open_in(mut a: App, paths: Vec<str>, app: str, name: str) needs { World } {
+    if bloodfinder.desk.Desk.open(paths, app) { a.say("${things(paths)} dans $name") } else { a.warn("l'app « $name » est introuvable") }
+}
+
+/// The folder where new things go.
+fn App.place(a: App) -> str needs { std.sys.Fs } {
+    if a.mapped() {
+        let f = a.focus()
+        return if is_folder(f) { f } else { bloodfinder.names.parent(f) }
+    }
+    a.here()
+}
+
+// Actions
+
+pub fn App.act(mut a: App, action: str, arg: str, n: u64) needs { World } {
+    if a.mapped() && a.graph_act(action, n) { return }
+    let by = n.to_i64()
+    match action {
+        "down" => a.tabs[a.tab].walk(by),
+        "up" => a.tabs[a.tab].walk(0 - by),
+        "extend_down" => a.tabs[a.tab].step(by, true),
+        "extend_up" => a.tabs[a.tab].step(0 - by, true),
+        "page_down" => a.tabs[a.tab].step(by * 15, false),
+        "page_up" => a.tabs[a.tab].step(0 - by * 15, false),
+        "top" => a.tabs[a.tab].step(0 - 1000000000, false),
+        "bottom" => a.tabs[a.tab].step(1000000000, false),
+        "left" | "parent" => if a.here() != "/" { a.visit(bloodfinder.names.parent(a.here())) },
+        "right" => if a.tabs[a.tab].entry() is .Some(e) { if e.folder { a.visit(a.focus()) } else { a.say("${a.c.keys("open")} ouvre ce fichier, ${a.c.keys("preview")} le montre en grand") } },
+        "open" => a.open(),
+        "back" => {
+            if a.tabs[a.tab].go_back() is .Some(d) { a.go(d) } else { a.say("rien avant") }
+        },
+        "forward" => {
+            if a.tabs[a.tab].go_forward() is .Some(d) { a.go(d) } else { a.say("rien après") }
+        },
+        "go" => a.visit(bloodfinder.names.absolute(arg, a.here(), a.home)),
+        "goto" => a.ask(.Goto, "", 0),
+        "mark" => a.tabs[a.tab].mark(),
+        "mark_all" => a.tabs[a.tab].mark_all(),
+        "invert" => a.tabs[a.tab].invert(),
+        "clear" => {
+            if a.tabs[a.tab].filter.is_empty() { a.tabs[a.tab].clear() } else {
+                a.tabs[a.tab].filter = ""
+                a.tabs[a.tab].arrange(a.order)
+            }
+            a.cut = []
+        },
+        "copy" | "cut" => a.take(action == "cut"),
+        "paste" => a.paste(),
+        "duplicate" => a.duplicate(),
+        "trash" => {
+            let paths = a.targets()
+            if paths.len() == 0 { return a.warn("rien à mettre à la corbeille") }
+            let steps: Vec<bloodfinder.ops.Step> = []
+            for p in paths { steps.push(.Trash { path: p.clone() }) }
+            a.run("${things(paths)} à la corbeille", steps, 0)
+        },
+        "rename" => {
+            let p = a.focus()
+            if p.is_empty() || a.targets().len() == 0 { return a.warn("rien à renommer") }
+            let name = bloodfinder.names.leaf(p)
+            a.ask(.Rename, name, if is_folder(p) { name.len() } else { bloodfinder.names.stem(name).len() })
+        },
+        "new" => a.ask(.File, "", 0),
+        "new_folder" => a.ask(.Folder, "", 0),
+        "undo" | "redo" => {
+            if a.job is .Some(_) { return a.warn("un changement est en cours") }
+            let j = if action == "undo" { a.history.undo() } else { a.history.redo() }
+            if j is .Some(job) { a.begin(job.clone()) } else { a.say(if action == "undo" { "rien à annuler" } else { "rien à refaire" }) }
+        },
+        "filter" => {
+            let f = a.tabs[a.tab].filter.clone()
+            a.ask(.Filter, f, f.len())
+        },
+        "find" | "grep" => {
+            a.over = .Finding
+            a.field = bloodfinder.field.Field.new("")
+            a.pick = 0
+            a.search = [bloodfinder.search.Search.new(a.here(), a.c.ignore, a.order.hidden, action == "grep")]
+        },
+        "commands" => {
+            a.over = .Commands
+            a.field = bloodfinder.field.Field.new("")
+            a.pick = 0
+        },
+        "preview" => a.big = !a.big && !a.focus().is_empty(),
+        "hidden" => {
+            a.order.hidden = !a.order.hidden
+            a.sorted(if a.order.hidden { "fichiers cachés visibles" } else { "fichiers cachés masqués" })
+        },
+        "sort" => {
+            a.order.sort = arg.clone()
+            a.sorted("tri par ${match arg { "name" => "nom", "size" => "taille", "kind" => "type", _ => "date" }}")
+        },
+        "refresh" => a.refresh(),
+        "graph" => {
+            let at = a.focus()
+            a.map()
+            a.big = false
+            // The cursor's file gets selected once the graph has it.
+            a.peek = blank(at)
+        },
+        "neighbor" | "neighbor_back" | "graph_tree" | "zoom_in" | "zoom_out" | "zoom_fit" => a.say("${a.c.keys("graph")} ouvre d'abord le graphe"),
+        "tab_new" => {
+            if a.tabs.len() >= 9 { return a.warn("neuf onglets, c'est le maximum") }
+            let dir = a.here()
+            a.tab += 1
+            a.tabs.insert(a.tab, bloodfinder.tab.Tab.new()) catch { NotFound { .. } => {} }
+            a.visit(dir)
+        },
+        "tab_close" => {
+            if a.tabs.len() == 1 { return a.leave() }
+            a.tabs.remove(a.tab) catch { NotFound { .. } => return }
+            a.tab = std.num.min(a.tab, a.tabs.len() - 1)
+            a.switched()
+        },
+        "tab_next" => a.to_tab((a.tab + 1) % a.tabs.len()),
+        "tab_prev" => a.to_tab((a.tab + a.tabs.len() - 1) % a.tabs.len()),
+        "tab" => {
+            let i = std.num.parse_u64(arg) ?? 0
+            if i >= 1 && i <= a.tabs.len() { a.to_tab(i - 1) }
+        },
+        "edit" => if a.targets().len() > 0 { if !bloodfinder.desk.Desk.open(a.targets(), a.c.editor) { a.warn("impossible d'ouvrir avec « ${a.c.editor} »") } },
+        "open_with" => {
+            a.whole = false
+            if !arg.is_empty() { return a.open_in(a.aims(), arg, arg) }
+            a.list_programs()
+            a.over = .With
+            a.field = bloodfinder.field.Field.new("")
+            a.pick = 0
+        },
+        "terminal" => if !bloodfinder.desk.Desk.open([a.place()], a.c.terminal) { a.warn("« ${a.c.terminal} » est introuvable") },
+        "reveal" => bloodfinder.desk.Desk.reveal(if a.targets().len() > 0 { a.targets() } else { [a.here()] }),
+        "copy_path" => {
+            let paths: Vec<str> = a.targets()
+            if paths.len() == 0 { paths.push(a.here()) }
+            bloodfinder.desk.Desk.clip_text(std.text.join(paths, "\n"))
+            a.say(if paths.len() > 1 { "${paths.len()} chemins copiés" } else { "chemin copié" })
+        },
+        "exec" => {
+            bloodfinder.desk.Desk.exec(arg, a.here(), a.targets())
+            a.say("lancé : $arg")
+        },
+        "agent" => {
+            if a.proposals.len() == 0 { return a.say("l'agent ne propose rien") }
+            a.over = .Agent
+            a.pick = 0
+            a.scroll = 0.0
+        },
+        "help" => {
+            a.over = .Help
+            a.scroll = 0.0
+        },
+        "tutorial" => a.over = .Card { n: 0 },
+        "settings" => if !bloodfinder.desk.Desk.open([a.conf.clone()], if a.c.editor.is_empty() { "TextEdit" } else { a.c.editor.clone() }) { a.warn("impossible d'ouvrir ${a.conf}") },
+        "reload" => a.reload(),
+        "hide" => bloodfinder.desk.Desk.hide(),
+        "minimize" => bloodfinder.desk.Desk.minimize(),
+        "quit" => a.leave(),
+        _ => {},
+    }
+}
+
+fn App.sorted(mut a: App, said: str) {
+    a.tabs[a.tab].arrange(a.order)
+    a.up.arrange(a.order)
+    if !a.here().is_empty() { let _ = a.up.select(bloodfinder.names.leaf(a.here())) }
+    a.say(said)
+}
+
+fn App.go(mut a: App, dir: str) needs { World } {
+    a.atlas = []
+    if is_folder(dir) { a.show(dir) } else { a.warn("${bloodfinder.names.clean(bloodfinder.names.short(dir, a.home))} n'existe plus") }
+}
+
+fn App.to_tab(mut a: App, i: u64) needs { World } {
+    a.tab = i
+    a.switched()
+}
+
+fn App.switched(mut a: App) needs { World } {
+    a.atlas = []
+    a.big = false
+    a.refresh()
+}
+
+fn App.open(mut a: App) needs { World } {
+    let p = a.focus()
+    if p.is_empty() { return }
+    if is_folder(p) && !bloodfinder.walk.bundle_name(p) { return a.visit(p) }
+    a.kind = kind_of(p)
+    let app = a.chosen()
+    if !app.is_empty() {
+        if app.starts_with("/") && !exists(app) { return a.warn("app des .${a.kind} introuvable : ${a.c.keys("open_with")} en choisit une") }
+        return a.open_in([p], app, if app.starts_with("/") { bloodfinder.names.stem(bloodfinder.names.leaf(app)) } else { app })
+    }
+    if bloodfinder.desk.Desk.open([p.clone()], "") { a.say("« ${bloodfinder.names.clean(bloodfinder.names.leaf(p))} » s'ouvre") } else { a.warn("aucune app n'ouvre « ${bloodfinder.names.clean(bloodfinder.names.leaf(p))} »") }
+}
+
+fn App.reload(mut a: App) needs { World } {
+    let text = std.sys.Fs.read_text(a.conf) catch { _ => return a.warn("${a.conf} est illisible ; les réglages ne changent pas") }
+    a.c = bloodfinder.config.parse(text)
+    a.order = bloodfinder.tab.Order { hidden: a.c.hidden, folders_first: a.c.folders_first, sort: a.c.sort.clone() }
+    a.refresh()
+    if a.c.errors.len() > 0 { a.say_settings() } else { a.say("réglages rechargés") }
+}
+
+priv fn things(paths: Vec<str>) -> str { if paths.len() == 1 { "« ${bloodfinder.names.clean(bloodfinder.names.leaf(paths[0]))} »" } else { "${paths.len()} éléments" } }
+
+fn App.take(mut a: App, cut: bool) needs { World } {
+    let paths = a.targets()
+    if paths.len() == 0 { return a.warn("rien à copier") }
+    bloodfinder.desk.Desk.clip_files(paths)
+    a.cut = if cut { paths.clone() } else { [] }
+    a.say("${things(paths)} ${if cut { "à déplacer" } else { "à copier" }} : ${a.c.keys("paste")} pour coller")
+}
+
+fn App.paste(mut a: App) needs { World } {
+    let paths = bloodfinder.desk.Desk.clip_paths()
+    if paths.len() == 0 { return a.warn("il n'y a pas de fichier à coller") }
+    // Something copied elsewhere since then isn't what was cut here.
+    let cut = a.cut.len() > 0 && a.cut == paths
+    a.put(paths, a.place(), !cut)
+    if cut { a.cut = [] }
+}
+
+fn App.duplicate(mut a: App) needs { World } {
+    let paths = a.targets()
+    if paths.len() == 0 { return a.warn("rien à dupliquer") }
+    a.put(paths, bloodfinder.names.parent(paths[0]), true)
+}
+
+fn App.put(mut a: App, paths: Vec<str>, dir: str, copy: bool) needs { World } {
+    let steps = try { bloodfinder.ops.into(paths, dir, copy, { p => is_folder(p) }, { p => exists(p) })? } catch {
+        bloodfinder.ops.Refused { why } => return a.warn(why)
+    }
+    if steps.len() == 0 { return a.say("déjà ici") }
+    a.run("${if copy { "Copier" } else { "Déplacer" }} ${things(paths)}", steps, 0)
+}
+
+// Changes to files
+
+/// Starts to carry out steps. `reply` is the agent's request that they answer.
+pub fn App.run(mut a: App, title: str, steps: Vec<bloodfinder.ops.Step>, reply: u32) needs { World } {
+    if a.job is .Some(_) { return a.warn("un changement est en cours") }
+    a.begin(bloodfinder.ops.job(title, steps, reply))
+}
+
+fn App.begin(mut a: App, move j: bloodfinder.ops.Job) needs { World } {
+    if j.step() is .Some(s) { bloodfinder.disk.Disk.start(s) }
+    a.job = .Some(j)
+}
+
+/// Takes what the other threads have done. Returns whether anything new shows.
+pub fn App.collect(mut a: App) -> bool needs { World } {
+    let news = false
+    while bloodfinder.disk.Disk.finished() is .Some(o) {
+        news = true
+        let .Some(held) = a.job else { continue }
+        let j = held.clone()
+        match o {
+            .Worked { path } => j.worked(path),
+            .Failed { why } => j.failed(why),
+            .Far => j.across(),
+        }
+        if j.step() is .Some(s) {
+            bloodfinder.disk.Disk.start(s)
+            a.job = .Some(j)
+        } else { a.finish(j) }
+    }
+    news
+}
+
+fn App.finish(mut a: App, j: bloodfinder.ops.Job) needs { World } {
+    a.history.file(j)
+    a.job = .None
+    let at = a.focus()
+    a.refresh()
+    a.tabs[a.tab].clear()
+    if a.mapped() {
+        a.map()
+        a.peek = blank(at)
+    }
+    // The cursor goes to what was just made or moved, if it's here.
+    for d in j.done {
+        let path = match d { .Made { path } => path, .Moved { to, .. } => to, .Trashed { .. } => continue }
+        if a.mapped() { a.peek = blank(path) } else if bloodfinder.names.parent(path) == a.here() { let _ = a.tabs[a.tab].select(bloodfinder.names.leaf(path)) }
+    }
+    let undo = a.c.keys("undo")
+    if j.error.is_empty() {
+        a.say(match j.way { .Do => "${j.title}. $undo annule.", .Undo => "Annulé : ${j.title}", .Redo => "Refait : ${j.title}" })
+    } else {
+        let part = if j.done.len() > 0 { " Ce qui était déjà fait reste, et $undo l'annule." } else { "" }
+        a.warn("${j.title} : ${j.error}.$part")
+    }
+    if j.reply != 0 {
+        let made = "${j.done.len()} étapes faites"
+        bloodfinder.desk.Desk.reply(j.reply.to_u64(), bloodfinder.agent.answer(j.error.is_empty(), if j.error.is_empty() { "Accepté et fait ($made). L'utilisateur peut l'annuler." } else { "Accepté, puis arrêté par une erreur : ${j.error} ($made)." }))
+    }
+}
+
+// The graph
+
+fn App.graph_act(mut a: App, action: str, n: u64) -> bool needs { World } {
+    let sel = a.atlas[0].graph.sel
+    let on = a.atlas[0].graph.nodes[sel].path.clone()
+    let folder = a.atlas[0].graph.nodes[sel].folder
+    match action {
+        "left" => for _ in 0..n { let _ = a.atlas[0].graph.go(0.0 - 1.0, 0.0) },
+        "right" => for _ in 0..n { let _ = a.atlas[0].graph.go(1.0, 0.0) },
+        "up" => for _ in 0..n { let _ = a.atlas[0].graph.go(0.0, 0.0 - 1.0) },
+        "down" => for _ in 0..n { let _ = a.atlas[0].graph.go(0.0, 1.0) },
+        "neighbor" | "neighbor_back" => {
+            let pivot = if a.atlas[0].graph.near(a.pivot).contains(sel) { a.pivot } else { sel }
+            a.pivot = pivot
+            if !a.atlas[0].graph.neighbor(pivot, action == "neighbor_back") { a.say("rien n'est lié à ce fichier") }
+        },
+        "top" => a.atlas[0].graph.sel = 0,
+        "parent" => if sel == 0 {
+            a.visit(bloodfinder.names.parent(a.here()))
+            a.act("graph", "", 1)
+            return true
+        } else { a.atlas[0].graph.sel = a.atlas[0].graph.nodes[sel].up },
+        "graph_tree" => a.atlas[0].graph.tree = !a.atlas[0].graph.tree,
+        "zoom_in" => a.atlas[0].graph.scale(1.25),
+        "zoom_out" => a.atlas[0].graph.scale(0.8),
+        "zoom_fit" => a.atlas[0].graph.fits = true,
+        "open" => {
+            // A folder becomes the top of a new graph.
+            if folder && sel != 0 {
+                a.visit(on)
+                a.act("graph", "", 1)
+            } else if sel != 0 { a.open() }
+            return true
+        },
+        "graph" => {
+            let at = on.clone()
+            let top = sel == 0
+            a.atlas = []
+            if !top { a.visit(at) }
+            // On a folder, the list shows it in its parent, as the graph did.
+            if !top && folder {
+                a.visit(bloodfinder.names.parent(at))
+                let _ = a.tabs[a.tab].select(bloodfinder.names.leaf(at))
+            }
+            return true
+        },
+        "clear" => {
+            a.atlas = []
+            return true
+        },
+        "mark" | "mark_all" | "invert" | "extend_up" | "extend_down" | "page_up" | "page_down" | "bottom" | "filter" => {
+            a.say("dans la liste seulement : ${a.c.keys("graph")} y revient")
+            return true
+        },
+        "back" | "forward" | "sort" | "hidden" | "refresh" => {
+            a.atlas = []
+            return false
+        },
+        _ => return false,
+    }
+    true
+}
+
+// Between keys
+
+/// Does some of the work that waits, for a few milliseconds. Returns whether the picture changes.
+pub fn App.work(mut a: App) -> bool needs { World } {
+    let news = a.collect()
+    if a.search.len() > 0 && a.search[0].busy() {
+        a.search[0].work(8)
+        news = true
+    }
+    if a.mapped() {
+        if a.atlas[0].reading() {
+            a.atlas[0].work(8)
+            let want = a.peek.path.clone()
+            if !a.atlas[0].reading() && !want.is_empty() { let _ = a.atlas[0].graph.select(want) }
+            news = true
+        } else if a.atlas[0].graph.settle() { news = true }
+    }
+    news
+}
+
+/// Whether `work` has more to do right away.
+pub fn App.busy(a: App) -> bool {
+    a.search.len() > 0 && a.search[0].busy() || a.mapped() && (a.atlas[0].reading() || a.atlas[0].graph.heat > 0.0)
+}
+
+/// Reads what the last column shows, once the cursor has stopped somewhere.
+pub fn App.look(mut a: App) needs { World } {
+    if a.mapped() && a.atlas[0].reading() { return }
+    let p = a.focus()
+    if p == a.peek.path && (p.is_empty() || a.peek.picture || a.peek.list.len() > 0 || !a.peek.text.is_empty() || !a.peek.error.is_empty()) { return }
+    let out = blank(p)
+    if !p.is_empty() {
+        if is_folder(p) && !bloodfinder.walk.bundle_name(p) {
+            let (list, error) = entries(p)
+            let t = bloodfinder.tab.Tab.new()
+            t.load(p, list, error, a.order)
+            for i in t.shown { out.list.push(t.all[i].clone()) }
+            out.error = if error.is_empty() && out.list.len() == 0 { "dossier vide" } else { error }
+        } else if bloodfinder.disk.has_picture(p) {
+            out.picture = true
+            bloodfinder.disk.Disk.picture(p)
+        } else if bloodfinder.walk.read_text(std.sys.Fs.resolve(p) catch { std.sys.IoError { .. } => p.clone() }, 48 * 1024) is .Some(text) {
+            out.text = text.replace("\t", "    ")
+            if text.is_empty() { out.error = "fichier vide" }
+        } else { out.error = "pas d'aperçu" }
+    }
+    a.peek = out
+}
+
+// The agent
+
+/// Handles a request that came from `bloodfinder mcp`.
+pub fn App.request(mut a: App, id: u64, line: str) needs { World } {
+    let r = try { std.json.decode<bloodfinder.agent.Request>(line)? } catch { _ => return bloodfinder.desk.Desk.reply(id, bloodfinder.agent.answer(false, "demande illisible")) }
+    // From `bloodfinder quit`. Agents have no such tool.
+    if r.tool == "quit" {
+        a.leave()
+        return bloodfinder.desk.Desk.reply(id, bloodfinder.agent.answer(a.quit, a.note))
+    }
+    if !a.c.mcp { return bloodfinder.desk.Desk.reply(id, bloodfinder.agent.answer(false, "l'agent est coupé dans les réglages (mcp = false)")) }
+    let root = bloodfinder.names.absolute(a.c.mcp_root, a.home, a.home)
+    let said: Option<str> = try {
+        match r.tool {
+            "context" => Option.Some(bloodfinder.agent.context(a, root)?),
+            "show" => {
+                let path = bloodfinder.agent.allowed(r.path, a.here(), a.home, root)?
+                if !(a.over is .Nothing) || a.job is .Some(_) { fail bloodfinder.agent.No { why: "l'utilisateur est occupé dans bloodfinder ; réessaie plus tard" } }
+                if !exists(path) { fail bloodfinder.agent.No { why: "$path n'existe pas" } }
+                // Its own tab, so that the user's place stays.
+                if a.tabs.len() < 9 { a.act("tab_new", "", 1) }
+                a.visit(path)
+                a.say("montré par l'agent")
+                Option.Some("montré")
+            },
+            "propose" => {
+                let steps = bloodfinder.agent.steps(r.steps, a.here(), a.home, root)?
+                if a.proposals.len() >= 5 { fail bloodfinder.agent.No { why: "cinq propositions attendent déjà" } }
+                let ticks: Vec<bool> = Vec.filled(steps.len(), true)
+                a.proposals.push(bloodfinder.agent.Proposal { id, title: bloodfinder.names.clean(r.title), steps, ticks, until: std.perf.now_ns() + PATIENCE })
+                Option.None
+            },
+            _ => fail bloodfinder.agent.No { why: "outil inconnu" },
+        }
+    } catch { bloodfinder.agent.No { why } => return bloodfinder.desk.Desk.reply(id, bloodfinder.agent.answer(false, why)) }
+    if said is .Some(text) { bloodfinder.desk.Desk.reply(id, bloodfinder.agent.answer(true, text)) }
+}
+
+/// The agent stopped waiting for an answer, so its proposal goes away.
+pub fn App.gone(mut a: App, id: u64) {
+    let n = a.proposals.len()
+    let first = if n > 0 { a.proposals[0].id } else { 0 }
+    a.proposals.retain { p => p.id != id }
+    if a.proposals.len() == n { return }
+    if a.over is .Agent && first == id {
+        a.close()
+        a.warn("l'agent a retiré sa proposition")
+    }
+}
+
+fn App.agent_key(mut a: App, chord: str) needs { World } {
+    if a.proposals.len() == 0 { return a.close() }
+    let p = a.proposals[0].clone()
+    match chord {
+        "down" | "j" => a.pick = std.num.min(a.pick + 1, p.steps.len() - 1),
+        "up" | "k" => a.pick = if a.pick == 0 { 0 } else { a.pick - 1 },
+        "space" | "v" => a.proposals[0].ticks[a.pick] = !p.ticks[a.pick],
+        // Leaves it for later.
+        "tab" | "Cmd+y" => a.close(),
+        "esc" | "n" => {
+            a.proposals.drop_front(1)
+            a.close()
+            bloodfinder.desk.Desk.reply(p.id, bloodfinder.agent.answer(false, "L'utilisateur a refusé. Rien n'a changé."))
+            a.say("refusé ; rien n'a changé")
+        },
+        "return" => {
+            if a.job is .Some(_) { return a.warn("un changement est en cours") }
+            let steps: Vec<bloodfinder.ops.Step> = []
+            for i in 0..p.steps.len() { if p.ticks[i] { steps.push(p.steps[i].clone()) } }
+            if steps.len() == 0 { return a.warn("rien n'est coché ; Échap refuse tout") }
+            a.proposals.drop_front(1)
+            a.close()
+            a.run("Agent : ${p.title}", steps, p.id.to_u32())
+        },
+        _ => {},
+    }
+}

@@ -1,0 +1,202 @@
+/// Draws a scene with CoreGraphics into a picture that the window then shows. The same code draws for
+/// the window, and into a file for the tests.
+namespace bloodfinder.paint
+
+pub struct Painter {
+    canvas: Option<bloodfinder.mac.Obj>
+    /// The canvas's size in pixels, and how many make a point.
+    wide: u64
+    high: u64
+    scale: f64
+    icons: Map<str, bloodfinder.mac.Obj>
+    /// Pictures of files, made by another thread.
+    thumbs: Map<str, bloodfinder.mac.Obj>
+    fonts: Map<u64, bloodfinder.mac.Obj>
+}
+
+pub fn Painter.new() -> Painter { Painter { canvas: .None, wide: 0, high: 0, scale: 0.0, icons: Map.new(), thumbs: Map.new(), fonts: Map.new() } }
+
+const PREMULTIPLIED_BGRA: u32 = 8194
+const FULL: u64 = 3000
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> objc.CgRect { objc.CgRect.new(x, y, w, h) }
+fn part(color: u32, shift: u32) -> f64 { (color >> shift & 0xff).to_f64() / 255.0 }
+
+/// Makes the canvas `w` by `h` points at `scale` pixels to the point.
+pub fn Painter.resize(mut p: Painter, w: f64, h: f64, scale: f64) needs { bloodfinder.mac.Mac } {
+    let wide = std.num.max((w * scale).to_u64(), 1)
+    let high = std.num.max((h * scale).to_u64(), 1)
+    if p.canvas is .Some(_) && p.wide == wide && p.high == high && p.scale == scale { return }
+    if p.canvas is .Some(old) { bloodfinder.mac.Mac.drop(old) }
+    p.canvas = .None
+    let .Some(space) = bloodfinder.mac.Mac.srgb(bloodfinder.mac.text("kCGColorSpaceSRGB")) else { return }
+    defer bloodfinder.mac.Mac.drop(space)
+    p.canvas = bloodfinder.mac.Mac.bitmap(.None, wide, high, 8, wide * 4, space, PREMULTIPLIED_BGRA)
+    p.wide = wide
+    p.high = high
+    p.scale = scale
+}
+
+/// Forgets the pictures of files, since files may have changed.
+pub fn Painter.forget(mut p: Painter) needs { bloodfinder.mac.Mac } {
+    for (_, o) in p.icons.entries() { bloodfinder.mac.Mac.release(o) }
+    for (_, o) in p.thumbs.entries() { bloodfinder.mac.Mac.release(o) }
+    p.icons = Map.new()
+    p.thumbs = Map.new()
+}
+
+/// Keeps a picture of the file at `path`, and takes over the CGImage.
+pub fn Painter.keep(mut p: Painter, path: str, image: bloodfinder.mac.Obj) needs { bloodfinder.mac.Mac } {
+    let size = objc.CgSize.new(bloodfinder.mac.Mac.image_wide(image).to_f64(), bloodfinder.mac.Mac.image_high(image).to_f64())
+    let made = bloodfinder.mac.Mac.init_image(bloodfinder.mac.Mac.alloc(bloodfinder.mac.Mac.image_class()), image, size)
+    bloodfinder.mac.Mac.drop(image)
+    if p.thumbs.lookup(path) is .Some(old) { bloodfinder.mac.Mac.release(old) }
+    p.thumbs.insert(path.clone(), made)
+}
+
+fn Painter.icon(mut p: Painter, path: str) -> bloodfinder.mac.Obj needs { bloodfinder.mac.Mac } {
+    if p.icons.lookup(path) is .Some(o) { return o }
+    if p.icons.len() > FULL {
+        for (_, o) in p.icons.entries() { bloodfinder.mac.Mac.release(o) }
+        p.icons = Map.new()
+    }
+    let o = bloodfinder.mac.Mac.retain(bloodfinder.mac.Mac.icon(bloodfinder.mac.Mac.workspace(bloodfinder.mac.Mac.workspace_class()), bloodfinder.mac.text(path)))
+    p.icons.insert(path.clone(), o)
+    o
+}
+
+fn Painter.style(mut p: Painter, c: bloodfinder.scene.Cmd) -> bloodfinder.mac.Obj needs { bloodfinder.mac.Mac } {
+    let mono = c.flags & bloodfinder.scene.MONO != 0
+    let bold = c.flags & bloodfinder.scene.BOLD != 0
+    let thin = c.flags & bloodfinder.scene.THIN != 0
+    let key = (c.a * 10.0).to_u64() * 8 + (if thin { 4u64 } else { 0u64 }) + (if mono { 2u64 } else { 0u64 }) + (if bold { 1u64 } else { 0u64 })
+    let font = if p.fonts.lookup(key) is .Some(f) { f } else {
+        let weight: f64 = if bold { 0.3 } else if thin { 0.0 - 0.6 } else { 0.0 }
+        let class = bloodfinder.mac.Mac.font_class()
+        let made = bloodfinder.mac.Mac.retain(if mono { bloodfinder.mac.Mac.mono(class, c.a, weight) } else { bloodfinder.mac.Mac.font(class, c.a, weight) })
+        p.fonts.insert(key, made)
+        made
+    }
+    let lines = bloodfinder.mac.Mac.autorelease(bloodfinder.mac.Mac.make(bloodfinder.mac.Mac.paragraph_class()))
+    bloodfinder.mac.Mac.set_alignment(lines, if c.flags & bloodfinder.scene.RIGHT != 0 { 2 } else if c.flags & bloodfinder.scene.CENTER != 0 { 1 } else { 0 })
+    bloodfinder.mac.Mac.set_breaks(lines, if c.flags & bloodfinder.scene.WRAP != 0 { 0 } else if c.flags & bloodfinder.scene.MIDDLE != 0 { 5 } else { 4 })
+    let out = bloodfinder.mac.Mac.dict(bloodfinder.mac.Mac.dict_class())
+    bloodfinder.mac.Mac.put(out, font, bloodfinder.mac.text("NSFont"))
+    bloodfinder.mac.Mac.put(out, lines, bloodfinder.mac.text("NSParagraphStyle"))
+    let ink = bloodfinder.mac.Mac.color(bloodfinder.mac.Mac.color_class(), part(c.color, 24), part(c.color, 16), part(c.color, 8), part(c.color, 0))
+    bloodfinder.mac.Mac.put(out, ink, bloodfinder.mac.text("NSColor"))
+    out
+}
+
+fn fill(ctx: bloodfinder.mac.Obj, color: u32, alpha: f64) needs { bloodfinder.mac.Mac } {
+    bloodfinder.mac.Mac.fill_color(ctx, part(color, 24), part(color, 16), part(color, 8), part(color, 0) * alpha)
+}
+
+/// The field being typed in: its text, the selection and the caret, scrolled so that the caret shows.
+fn Painter.input(mut p: Painter, ctx: bloodfinder.mac.Obj, c: bloodfinder.scene.Cmd, t: str) needs { bloodfinder.mac.Mac } {
+    let style = p.style(c)
+    let caret = bloodfinder.mac.Mac.measure(bloodfinder.mac.text(t[0..c.b.to_u64()].clone()), style).width
+    let other = bloodfinder.mac.Mac.measure(bloodfinder.mac.text(t[0..c.c.to_u64()].clone()), style).width
+    let off = std.num.max(caret - c.w + 4.0, 0.0)
+    bloodfinder.mac.Mac.save(ctx)
+    defer bloodfinder.mac.Mac.restore(ctx)
+    bloodfinder.mac.Mac.clip(ctx, rect(c.x, c.y - 2.0, c.w + 2.0, c.h + 4.0))
+    if caret != other {
+        fill(ctx, c.color, 0.28)
+        bloodfinder.mac.Mac.fill_rect(ctx, rect(c.x + std.num.min(caret, other) - off, c.y, std.f64.abs(caret - other), c.h))
+    }
+    bloodfinder.mac.Mac.draw_at(bloodfinder.mac.text(t), objc.CgPoint.new(c.x - off, c.y), style)
+    fill(ctx, c.color, 1.0)
+    bloodfinder.mac.Mac.fill_rect(ctx, rect(c.x + caret - off, c.y, 1.5, c.h))
+}
+
+fn draw_picture(o: bloodfinder.mac.Obj, x: f64, y: f64, w: f64, h: f64) needs { bloodfinder.mac.Mac } {
+    let size = bloodfinder.mac.Mac.image_size(o)
+    if size.width <= 0.0 || size.height <= 0.0 { return }
+    let k = std.num.min(w / size.width, h / size.height)
+    let wide = size.width * k
+    let high = size.height * k
+    bloodfinder.mac.Mac.draw_image(o, rect(x + (w - wide) / 2.0, y + (h - high) / 2.0, wide, high), rect(0.0, 0.0, 0.0, 0.0), 2, 1.0, true, .None)
+}
+
+/// Draws the scene on the canvas. Call it inside an autorelease pool.
+pub fn Painter.draw(mut p: Painter, s: bloodfinder.scene.Scene) needs { bloodfinder.mac.Mac } {
+    let .Some(ctx) = p.canvas else { return }
+    let graphics = bloodfinder.mac.Mac.graphics_class()
+    bloodfinder.mac.Mac.set_graphics(graphics, .Some(bloodfinder.mac.Mac.graphics(graphics, ctx, true)))
+    defer bloodfinder.mac.Mac.set_graphics(graphics, .None)
+    bloodfinder.mac.Mac.save(ctx)
+    defer bloodfinder.mac.Mac.restore(ctx)
+    // The scene has its origin at the top left, CoreGraphics at the bottom.
+    bloodfinder.mac.Mac.move_origin(ctx, 0.0, p.high.to_f64())
+    bloodfinder.mac.Mac.zoom(ctx, p.scale, 0.0 - p.scale)
+    let clips: u64 = 0
+    for c in s.cmds {
+        let box = rect(c.x, c.y, c.w, c.h)
+        let t = std.text.from_utf8_slice(s.text[c.at.to_u64()..(c.at + c.len).to_u64()]) ?? ""
+        match c.op {
+            bloodfinder.scene.RECT => {
+                fill(ctx, c.color, 1.0)
+                if c.a <= 0.0 { bloodfinder.mac.Mac.fill_rect(ctx, box) } else {
+                    let r = std.num.min(c.a, std.num.min(c.w, c.h) / 2.0)
+                    let path = bloodfinder.mac.Mac.round_rect(box, r, r, .None)
+                    bloodfinder.mac.Mac.add_path(ctx, path)
+                    bloodfinder.mac.Mac.fill_path(ctx)
+                    bloodfinder.mac.Mac.drop(path)
+                }
+            },
+            bloodfinder.scene.STROKE => {
+                bloodfinder.mac.Mac.stroke_color(ctx, part(c.color, 24), part(c.color, 16), part(c.color, 8), part(c.color, 0))
+                bloodfinder.mac.Mac.line_width(ctx, 1.0)
+                let r = std.num.min(c.a, std.num.min(c.w, c.h) / 2.0 - 0.5)
+                let path = bloodfinder.mac.Mac.round_rect(rect(c.x + 0.5, c.y + 0.5, c.w - 1.0, c.h - 1.0), r, r, .None)
+                bloodfinder.mac.Mac.add_path(ctx, path)
+                bloodfinder.mac.Mac.stroke_path(ctx)
+                bloodfinder.mac.Mac.drop(path)
+            },
+            bloodfinder.scene.LINE => {
+                bloodfinder.mac.Mac.stroke_color(ctx, part(c.color, 24), part(c.color, 16), part(c.color, 8), part(c.color, 0))
+                bloodfinder.mac.Mac.line_width(ctx, c.a)
+                bloodfinder.mac.Mac.start_line(ctx, c.x, c.y)
+                bloodfinder.mac.Mac.line_to(ctx, c.w, c.h)
+                bloodfinder.mac.Mac.stroke_path(ctx)
+            },
+            bloodfinder.scene.DOT => {
+                fill(ctx, c.color, 1.0)
+                bloodfinder.mac.Mac.fill_oval(ctx, rect(c.x - c.a, c.y - c.a, c.a * 2.0, c.a * 2.0))
+            },
+            // 33: lines start at the top of the box, and the last one that fits ends with an ellipsis.
+            bloodfinder.scene.TEXT => bloodfinder.mac.Mac.draw_in(bloodfinder.mac.text(t), box, 33, p.style(c), .None),
+            bloodfinder.scene.INPUT => p.input(ctx, c, t),
+            bloodfinder.scene.ICON => draw_picture(p.icon(t), c.x, c.y, c.w, c.h),
+            bloodfinder.scene.IMAGE => if p.thumbs.lookup(t) is .Some(o) { draw_picture(o, c.x, c.y, c.w, c.h) } else {
+                let side = std.num.min(std.num.min(c.w, c.h), 128.0)
+                draw_picture(p.icon(t), c.x + (c.w - side) / 2.0, c.y + (c.h - side) / 2.0, side, side)
+            },
+            bloodfinder.scene.CLIP => {
+                bloodfinder.mac.Mac.save(ctx)
+                bloodfinder.mac.Mac.clip(ctx, box)
+                clips += 1
+            },
+            bloodfinder.scene.UNCLIP => if clips > 0 {
+                bloodfinder.mac.Mac.restore(ctx)
+                clips -= 1
+            },
+            _ => {},
+        }
+    }
+    while clips > 0 {
+        bloodfinder.mac.Mac.restore(ctx)
+        clips -= 1
+    }
+}
+
+/// Writes what the canvas shows to a PNG file.
+pub fn Painter.save(p: Painter, path: str) -> bool needs { bloodfinder.mac.Mac } {
+    let .Some(ctx) = p.canvas else { return false }
+    let .Some(image) = bloodfinder.mac.Mac.snapshot(ctx) else { return false }
+    defer bloodfinder.mac.Mac.drop(image)
+    let rep = bloodfinder.mac.Mac.autorelease(bloodfinder.mac.Mac.init_rep(bloodfinder.mac.Mac.alloc(bloodfinder.mac.Mac.rep_class()), image))
+    let .Some(data) = bloodfinder.mac.Mac.encoded(rep, 4, bloodfinder.mac.Mac.dict(bloodfinder.mac.Mac.dict_class())) else { return false }
+    bloodfinder.mac.Mac.write(data, bloodfinder.mac.text(path), true)
+}

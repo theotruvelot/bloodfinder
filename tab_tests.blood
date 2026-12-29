@@ -1,0 +1,87 @@
+namespace bloodfinder.tab
+
+fn plain() -> Order { Order { hidden: false, folders_first: true, sort: "name" } }
+
+fn files(names: [str]) -> Vec<Entry> {
+    let out: Vec<Entry> = []
+    for n in names { out.push(Entry.new(n, n.ends_with("_"), false, n.len(), n.len().to_i64())) }
+    out
+}
+
+fn list(t: Tab) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in t.shown { out.push(t.all[i].name.clone()) }
+    out
+}
+
+test "folders first, names like people read them, hidden files away" {
+    let t = Tab.new()
+    t.load("/a", files(["b10", "É", ".x", "b2", "z_", "A"]), "", plain())
+    assert list(t) == ["z_", "A", "b2", "b10", "É"]
+    t.arrange(Order { hidden: true, folders_first: false, sort: "size" })
+    assert list(t)[0] == "b10" && t.shown.len() == 6
+}
+
+test "the cursor stays on its file, and going up lands on the folder one leaves" {
+    let t = Tab.new()
+    t.load("/a", files(["a", "b", "c"]), "", plain())
+    assert t.select("b")
+    t.load("/a", files(["a", "aa", "b", "c"]), "", plain())
+    assert t.name() == "b"
+    t.load("/a", files(["a", "aa", "c"]), "", plain())
+    assert t.name() == "c"
+    t.load("/a/c/d", files(["x"]), "", plain())
+    t.load("/a", files(["a", "aa", "c"]), "", plain())
+    assert t.name() == "c"
+    t.load("/", files(["b", "a_", "a"]), "", plain())
+    assert t.name() == "a"
+}
+
+test "a command never touches what doesn't show" {
+    let t = Tab.new()
+    t.load("/a", files(["ab", "b", "c"]), "", plain())
+    t.mark_all()
+    t.filter = "b"
+    t.arrange(plain())
+    assert t.targets() == ["/a/ab", "/a/b"]
+    t.load("/b", files([]), "", plain())
+    assert t.targets() == [] && t.path() == ""
+}
+
+test "extending marks a run and gives it back" {
+    let t = Tab.new()
+    t.load("/a", files(["a", "b", "c", "d"]), "", plain())
+    t.mark()
+    t.step(1, false)
+    t.step(2, true)
+    assert t.targets().len() == 4
+    t.step(0 - 1, true)
+    assert t.targets() == ["/a/a", "/a/b", "/a/c"]
+}
+
+test "the cursor stays inside, whatever happens" (seed: u64, mut random: std.Tape) {
+    let t = Tab.new()
+    let names: Vec<str> = ["a", "b_", ".c", "é1", "é2", "zz"]
+    for _ in 0..40 {
+        match random.pick(9) {
+            0 => {
+                let some: Vec<str> = []
+                for n in names { if random.pick(2) == 0 { some.push(n.clone()) } }
+                t.load("/${random.pick(3)}", files(some), "", plain())
+            },
+            1 => t.step(random.pick(7).to_i64() - 3, random.pick(2) == 0),
+            2 => t.mark(),
+            3 => t.invert(),
+            4 => {
+                t.filter = ["", "e", "zz", "."][random.pick(4)].clone()
+                t.arrange(plain())
+            },
+            5 => t.mark_all(),
+            6 => { if t.go_back() is .Some(d) { t.load(d, files(names), "", plain()) } },
+            7 => { if t.go_forward() is .Some(d) { t.load(d, files(names), "", plain()) } },
+            _ => t.leave("/x"),
+        }
+        assert t.at < t.shown.len() || t.at == 0
+        for p in t.targets() { assert bloodfinder.names.parent(p) == t.dir }
+    }
+}

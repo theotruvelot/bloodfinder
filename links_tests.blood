@@ -1,0 +1,34 @@
+namespace bloodfinder.links
+
+fn hits(files: Vec<str>, from: str, text: str) -> Vec<str> {
+    let ix = index(files)
+    let out: Vec<str> = []
+    for r in refs(text) { if ix.find(r, from) is .Some(i) { if !out.contains(files[i]) { out.push(files[i].clone()) } } }
+    out.sort()
+    out
+}
+
+test "imports of several languages" {
+    assert hits(["src/a.ts", "src/b.tsx", "src/ui/index.ts"], "src/a.ts", "import { x } from './b'\nimport y from \"./ui\"\n") == ["src/b.tsx", "src/ui/index.ts"]
+    assert hits(["src/a.ts", "src/b.ts"], "src/a.ts", "import x from './b.js'") == ["src/b.ts"]
+    assert hits(["app/main.py", "app/world.py", "app/geo/tree.py"], "app/main.py", "from .world import W\nimport app.geo.tree") == ["app/geo/tree.py", "app/world.py"]
+    assert hits(["main.c", "mac/shim.h"], "main.c", "#include \"mac/shim.h\"") == ["mac/shim.h"]
+    assert hits(["src/main.rs", "src/world.rs"], "src/main.rs", "mod world;") == ["src/world.rs"]
+    assert hits(["app.blood", "world.blood", "world.md"], "app.blood", "let w: hyprcool.world.World = x") == ["world.blood"]
+}
+
+test "notes and documents" {
+    assert hits(["README.md", "docs/how to.md", "Idea.md", "a.sh"], "README.md", "see [this](docs/how to.md#top), [[Idea|that]] and run ./a.sh.") == ["Idea.md", "a.sh", "docs/how to.md"]
+}
+
+test "ordinary words and web addresses tie nothing" {
+    assert hits(["world.md", "a.md", "b/index.html"], "a.md", "the world is big. https://x.org/b/index.html") == []
+}
+
+test "any text is safe to read" (seed: u64, mut random: std.Tape) {
+    let bits: Vec<str> = ["\"", "'", "[[", "]]", "](", ")", ".", "..", "/", "a", "é", " ", "\n", "import", "#", "|"]
+    let text = ""
+    for _ in 0..random.pick(40) { text.push(bits[random.pick(16)]) }
+    let ix = index(["a", "a/a.md", "é/a"])
+    for r in refs(text) { let _ = ix.find(r, "a/a.md") }
+}

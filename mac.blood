@@ -1,0 +1,269 @@
+/// The parts of macOS that bloodfinder calls. Blood sends these messages itself: there's no C,
+/// Objective-C or Swift in this project. Every name here is also in `package.blood`.
+namespace bloodfinder.mac
+
+/// A pointer that macOS gave us. Nothing outside this file can make one.
+@derive(Copy) @repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+pub extern service Mac {
+    fn retain(o: Obj) -> Obj = "objc_retain"
+    fn release(o: Obj) = "objc_release"
+    fn selector(name: std.ffi.CStr) -> objc.ObjcSel = "sel_registerName"
+    @objc("alloc") fn alloc(c: objc.ObjcClass) -> Obj
+    @objc("new") fn make(c: objc.ObjcClass) -> Obj
+
+    // Text, lists and addresses
+    @objc_class("NSString") fn string_class() -> objc.ObjcClass
+    @objc("initWithBytes:length:encoding:") fn init_string(s: Obj, @ptr bytes: [u8], n: u64, encoding: u64) -> Option<Obj>
+    @objc("autorelease") fn autorelease(o: Obj) -> Obj
+    @objc("UTF8String") fn utf8(s: Obj) -> Option<str>
+    @objc_class("NSMutableArray") fn array_class() -> objc.ObjcClass
+    @objc("array") fn array(c: objc.ObjcClass) -> Obj
+    @objc("addObject:") fn add(list: Obj, o: Obj)
+    @objc("count") fn count(list: Obj) -> u64
+    @objc("objectAtIndex:") fn at(list: Obj, i: u64) -> Obj
+    @objc_class("NSMutableDictionary") fn dict_class() -> objc.ObjcClass
+    @objc("dictionary") fn dict(c: objc.ObjcClass) -> Obj
+    @objc("setObject:forKey:") fn put(d: Obj, value: Obj, key: Obj)
+    @objc_class("NSNumber") fn number_class() -> objc.ObjcClass
+    @objc("numberWithDouble:") fn number(c: objc.ObjcClass, x: f64) -> Obj
+    @objc("numberWithBool:") fn yes_no(c: objc.ObjcClass, x: bool) -> Obj
+    @objc_class("NSURL") fn url_class() -> objc.ObjcClass
+    @objc("fileURLWithPath:") fn file_url(c: objc.ObjcClass, path: Obj) -> Obj
+    @objc("URLWithString:") fn url(c: objc.ObjcClass, s: Obj) -> Option<Obj>
+    @objc("path") fn url_path(u: Obj) -> Option<Obj>
+    @objc("filePathURL") fn path_url(u: Obj) -> Option<Obj>
+    @objc_class("NSTimeZone") fn zone_class() -> objc.ObjcClass
+    @objc("localTimeZone") fn zone(c: objc.ObjcClass) -> Obj
+    @objc("secondsFromGMTForDate:") fn zone_offset(z: Obj, when: Obj) -> i64
+    @objc("dateWithTimeIntervalSince1970:") fn date_at(c: objc.ObjcClass, seconds: f64) -> Obj
+    @objc_class("NSDate") fn date_class() -> objc.ObjcClass
+    @objc("dateWithTimeIntervalSinceNow:") fn date_in(c: objc.ObjcClass, seconds: f64) -> Obj
+
+    // The app and its window
+    @objc_class("NSApplication") fn app_class() -> objc.ObjcClass
+    @objc("sharedApplication") fn shared(c: objc.ObjcClass) -> Obj
+    @objc("setActivationPolicy:") fn set_policy(app: Obj, policy: i64) -> bool
+    @objc("finishLaunching") fn finish_launching(app: Obj)
+    @objc("activateIgnoringOtherApps:") fn activate(app: Obj, yes: bool)
+    @objc("hide:") fn hide(app: Obj, sender: Option<Obj>)
+    @objc("isHidden") fn hidden(app: Obj) -> bool
+    @objc("setDelegate:") fn set_delegate(app: Obj, d: Obj)
+    @objc("setMainMenu:") fn set_menu(app: Obj, menu: Obj)
+    @objc_class("NSMenu") fn menu_class() -> objc.ObjcClass
+    @objc_class("NSMenuItem") fn item_class() -> objc.ObjcClass
+    @objc("addItem:") fn add_item(menu: Obj, item: Obj)
+    @objc("setSubmenu:") fn set_submenu(item: Obj, menu: Obj)
+    @objc("initWithTitle:action:keyEquivalent:") fn init_item(item: Obj, title: Obj, action: objc.ObjcSel, key: Obj) -> Obj
+    @objc_class("NSWindow") fn window_class() -> objc.ObjcClass
+    @objc("initWithContentRect:styleMask:backing:defer:")
+    fn init_window(w: Obj, move at: objc.CgRect, style: u64, backing: u64, lazy: bool) -> Obj
+    @objc("setTitle:") fn set_title(w: Obj, s: Obj)
+    @objc("setTitlebarAppearsTransparent:") fn set_clear_titlebar(w: Obj, yes: bool)
+    @objc("setTitleVisibility:") fn set_title_visibility(w: Obj, v: i64)
+    @objc("setReleasedWhenClosed:") fn set_released_when_closed(w: Obj, yes: bool)
+    @objc("setContentMinSize:") fn set_min_size(w: Obj, move s: objc.CgSize)
+    @objc("setFrameAutosaveName:") fn set_autosave(w: Obj, name: Obj) -> bool
+    @objc("setAppearance:") fn set_appearance(w: Obj, a: Option<Obj>)
+    @objc_class("NSAppearance") fn appearance_class() -> objc.ObjcClass
+    @objc("appearanceNamed:") fn appearance(c: objc.ObjcClass, name: Obj) -> Option<Obj>
+    @objc("center") fn center(w: Obj)
+    @objc("makeKeyAndOrderFront:") fn show(w: Obj, sender: Option<Obj>)
+    @objc("orderOut:") fn close(w: Obj, sender: Option<Obj>)
+    @objc("miniaturize:") fn miniaturize(w: Obj, sender: Option<Obj>)
+    @objc("contentView") fn content(w: Obj) -> Obj
+    @objc("setWantsLayer:") fn set_wants_layer(view: Obj, yes: bool)
+    @objc("setLayer:") fn set_layer(view: Obj, layer: Obj)
+    @objc("frame") fn frame(view: Obj) -> objc.CgRect
+    @objc("backingScaleFactor") fn scale(w: Obj) -> f64
+    @objc("isVisible") fn visible(w: Obj) -> bool
+    @objc("isMiniaturized") fn miniaturized(w: Obj) -> bool
+    @objc("occlusionState") fn occlusion(w: Obj) -> u64
+    @objc_class("CALayer") fn layer_class() -> objc.ObjcClass
+    @objc("setContents:") fn set_contents(layer: Obj, image: Obj)
+    @objc("setContentsScale:") fn set_contents_scale(layer: Obj, s: f64)
+    @objc("setContentsGravity:") fn set_gravity(layer: Obj, name: Obj)
+    @objc("setBackgroundColor:") fn set_background(layer: Obj, color: Obj)
+    @objc_class("CATransaction") fn transaction() -> objc.ObjcClass
+    @objc("begin") fn begin(c: objc.ObjcClass)
+    @objc("setDisableActions:") fn disable_actions(c: objc.ObjcClass, yes: bool)
+    @objc("commit") fn commit(c: objc.ObjcClass)
+
+    // Events
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:")
+    fn next_event(app: Obj, mask: u64, until: Option<Obj>, mode: Obj, take: bool) -> Option<Obj>
+    @objc("sendEvent:") fn send_event(app: Obj, e: Obj)
+    @objc("postEvent:atStart:") fn post(app: Obj, e: Obj, first: bool)
+    @objc_class("NSEvent") fn event_class() -> objc.ObjcClass
+    @objc("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:")
+    fn other_event(c: objc.ObjcClass, kind: u64, move at: objc.CgPoint, mods: u64, time: f64, window: i64, context: Option<Obj>, subtype: i16, a: i64, b: i64) -> Option<Obj>
+    @objc("data1") fn data1(e: Obj) -> i64
+    @objc("type") fn event_type(e: Obj) -> u64
+    @objc("keyCode") fn key(e: Obj) -> u16
+    @objc("modifierFlags") fn modifiers(e: Obj) -> u64
+    @objc("clickCount") fn clicks(e: Obj) -> i64
+    @objc("locationInWindow") fn location(e: Obj) -> objc.CgPoint
+    @objc("scrollingDeltaY") fn scrolled(e: Obj) -> f64
+    @objc("hasPreciseScrollingDeltas") fn precise(e: Obj) -> bool
+    fn layout() -> Option<Obj> = "TISCopyCurrentKeyboardLayoutInputSource"
+    fn layout_property(source: Obj, name: Obj) -> Option<Obj> = "TISGetInputSourceProperty"
+    fn data_bytes(data: Obj) -> Option<Obj> = "CFDataGetBytePtr"
+    fn keyboard() -> u8 = "LMGetKbdType"
+    fn translate(layout: Obj, key: u16, action: u16, mods: u32, keyboard: u32, options: u32, mut dead: u32, cap: u64, mut n: u64, @ptr mut out: [u16]) -> i32 = "UCKeyTranslate"
+
+    // A class of our own, so that quitting from the Dock comes back to the event loop.
+    @objc_class("NSObject") fn object_class() -> objc.ObjcClass
+    fn subclass(base: objc.ObjcClass, name: std.ffi.CStr, bytes: u64) -> Option<objc.ObjcClass> = "objc_allocateClassPair"
+    fn register(c: objc.ObjcClass) = "objc_registerClassPair"
+    @c_symbol("bf_should_quit") fn should_quit() -> std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> u64>
+    fn add_method(c: objc.ObjcClass, sel: objc.ObjcSel, imp: std.ffi.CFn<fn(Obj, objc.ObjcSel, Obj) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod"
+
+    // Drawing
+    fn srgb(name: Obj) -> Option<Obj> = "CGColorSpaceCreateWithName"
+    fn bitmap(data: Option<Obj>, w: u64, h: u64, bits: u64, row: u64, space: Obj, info: u32) -> Option<Obj> = "CGBitmapContextCreate"
+    fn snapshot(c: Obj) -> Option<Obj> = "CGBitmapContextCreateImage"
+    fn drop(o: Obj) = "CFRelease"
+    fn save(c: Obj) = "CGContextSaveGState"
+    fn restore(c: Obj) = "CGContextRestoreGState"
+    fn move_origin(c: Obj, x: f64, y: f64) = "CGContextTranslateCTM"
+    fn zoom(c: Obj, x: f64, y: f64) = "CGContextScaleCTM"
+    fn clip(c: Obj, move r: objc.CgRect) = "CGContextClipToRect"
+    fn fill_color(c: Obj, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBFillColor"
+    fn stroke_color(c: Obj, r: f64, g: f64, b: f64, a: f64) = "CGContextSetRGBStrokeColor"
+    fn line_width(c: Obj, w: f64) = "CGContextSetLineWidth"
+    fn fill_rect(c: Obj, move r: objc.CgRect) = "CGContextFillRect"
+    fn fill_oval(c: Obj, move r: objc.CgRect) = "CGContextFillEllipseInRect"
+    fn start_line(c: Obj, x: f64, y: f64) = "CGContextMoveToPoint"
+    fn line_to(c: Obj, x: f64, y: f64) = "CGContextAddLineToPoint"
+    fn round_rect(move r: objc.CgRect, rx: f64, ry: f64, t: Option<Obj>) -> Obj = "CGPathCreateWithRoundedRect"
+    fn add_path(c: Obj, path: Obj) = "CGContextAddPath"
+    fn fill_path(c: Obj) = "CGContextFillPath"
+    fn stroke_path(c: Obj) = "CGContextStrokePath"
+    fn gray_color(white: f64, alpha: f64) -> Obj = "CGColorCreateGenericGray"
+    @objc_class("NSGraphicsContext") fn graphics_class() -> objc.ObjcClass
+    @objc("graphicsContextWithCGContext:flipped:") fn graphics(c: objc.ObjcClass, context: Obj, flipped: bool) -> Obj
+    @objc("setCurrentContext:") fn set_graphics(c: objc.ObjcClass, g: Option<Obj>)
+    @objc_class("NSFont") fn font_class() -> objc.ObjcClass
+    @objc("systemFontOfSize:weight:") fn font(c: objc.ObjcClass, size: f64, weight: f64) -> Obj
+    @objc("monospacedSystemFontOfSize:weight:") fn mono(c: objc.ObjcClass, size: f64, weight: f64) -> Obj
+    @objc_class("NSColor") fn color_class() -> objc.ObjcClass
+    @objc("colorWithSRGBRed:green:blue:alpha:") fn color(c: objc.ObjcClass, r: f64, g: f64, b: f64, a: f64) -> Obj
+    @objc_class("NSMutableParagraphStyle") fn paragraph_class() -> objc.ObjcClass
+    @objc("setAlignment:") fn set_alignment(p: Obj, a: i64)
+    @objc("setLineBreakMode:") fn set_breaks(p: Obj, mode: u64)
+    @objc("sizeWithAttributes:") fn measure(s: Obj, attributes: Obj) -> objc.CgSize
+    @objc("drawAtPoint:withAttributes:") fn draw_at(s: Obj, move p: objc.CgPoint, attributes: Obj)
+    @objc("drawWithRect:options:attributes:context:") fn draw_in(s: Obj, move r: objc.CgRect, options: i64, attributes: Obj, context: Option<Obj>)
+    @objc_class("NSImage") fn image_class() -> objc.ObjcClass
+    @objc("initWithCGImage:size:") fn init_image(i: Obj, image: Obj, move size: objc.CgSize) -> Obj
+    @objc("size") fn image_size(i: Obj) -> objc.CgSize
+    @objc("drawInRect:fromRect:operation:fraction:respectFlipped:hints:")
+    fn draw_image(i: Obj, move to: objc.CgRect, move from: objc.CgRect, op: u64, alpha: f64, flipped: bool, hints: Option<Obj>)
+    fn image_wide(i: Obj) -> u64 = "CGImageGetWidth"
+    fn image_high(i: Obj) -> u64 = "CGImageGetHeight"
+    @objc_class("NSBitmapImageRep") fn rep_class() -> objc.ObjcClass
+    @objc("initWithCGImage:") fn init_rep(r: Obj, image: Obj) -> Obj
+    @objc("representationUsingType:properties:") fn encoded(r: Obj, kind: u64, properties: Obj) -> Option<Obj>
+    @objc("writeToFile:atomically:") fn write(data: Obj, path: Obj, atomically: bool) -> bool
+
+    // Other apps
+    @objc_class("NSWorkspace") fn workspace_class() -> objc.ObjcClass
+    @objc("sharedWorkspace") fn workspace(c: objc.ObjcClass) -> Obj
+    @objc("iconForFile:") fn icon(ws: Obj, path: Obj) -> Obj
+    @objc("openURL:") fn open_url(ws: Obj, u: Obj) -> bool
+    @objc("fullPathForApplication:") fn find_app(ws: Obj, name: Obj) -> Option<Obj>
+    @objc_class("NSWorkspaceOpenConfiguration") fn opening_class() -> objc.ObjcClass
+    @objc("configuration") fn opening(c: objc.ObjcClass) -> Obj
+    @objc("openURLs:withApplicationAtURL:configuration:completionHandler:") fn open_with(ws: Obj, urls: Obj, app: Obj, how: Obj, done: Option<Obj>)
+    @objc("URLForApplicationToOpenURL:") fn opener(ws: Obj, u: Obj) -> Option<Obj>
+    @objc("URLsForApplicationsToOpenURL:") fn openers(ws: Obj, u: Obj) -> Option<Obj>
+    @objc_class("NSFileManager") fn manager_class() -> objc.ObjcClass
+    @objc("defaultManager") fn manager(c: objc.ObjcClass) -> Obj
+    @objc("displayNameAtPath:") fn display_name(m: Obj, path: Obj) -> Option<Obj>
+    @objc("activateFileViewerSelectingURLs:") fn reveal(ws: Obj, urls: Obj)
+    @objc_class("NSTask") fn task_class() -> objc.ObjcClass
+    @objc("launchedTaskWithLaunchPath:arguments:") fn launch(c: objc.ObjcClass, path: Obj, args: Obj) -> Obj
+    @objc_class("NSPasteboard") fn board_class() -> objc.ObjcClass
+    @objc("generalPasteboard") fn board(c: objc.ObjcClass) -> Obj
+    @objc("clearContents") fn clear_board(b: Obj) -> i64
+    @objc("writeObjects:") fn write_board(b: Obj, items: Obj) -> bool
+    @objc("setString:forType:") fn write_text(b: Obj, s: Obj, kind: Obj) -> bool
+    @objc("stringForType:") fn read_text(b: Obj, kind: Obj) -> Option<Obj>
+    @objc("pasteboardItems") fn board_items(b: Obj) -> Option<Obj>
+}
+
+/// What the thread that changes files calls. Any thread may.
+pub shareable extern service Files {
+    @objc_class("NSString") fn string_class() -> objc.ObjcClass
+    @objc_class("NSURL") fn url_class() -> objc.ObjcClass
+    @objc_class("NSFileManager") fn manager_class() -> objc.ObjcClass
+    @objc_class("NSMutableDictionary") fn dict_class() -> objc.ObjcClass
+    @objc_class("NSNumber") fn number_class() -> objc.ObjcClass
+    @objc("alloc") fn alloc(c: objc.ObjcClass) -> Obj
+    @objc("initWithBytes:length:encoding:") fn init_string(s: Obj, @ptr bytes: [u8], n: u64, encoding: u64) -> Option<Obj>
+    @objc("autorelease") fn autorelease(o: Obj) -> Obj
+    @objc("UTF8String") fn utf8(s: Obj) -> Option<str>
+    @objc("fileURLWithPath:") fn file_url(c: objc.ObjcClass, path: Obj) -> Obj
+    @objc("path") fn url_path(u: Obj) -> Option<Obj>
+    @objc("dictionary") fn dict(c: objc.ObjcClass) -> Obj
+    @objc("setObject:forKey:") fn put(d: Obj, value: Obj, key: Obj)
+    @objc("numberWithDouble:") fn number(c: objc.ObjcClass, x: f64) -> Obj
+    @objc("numberWithBool:") fn yes_no(c: objc.ObjcClass, x: bool) -> Obj
+    @objc("defaultManager") fn manager(c: objc.ObjcClass) -> Obj
+    @objc("trashItemAtURL:resultingItemURL:error:") fn trash(m: Obj, u: Obj, mut to: Option<Obj>, mut error: Option<Obj>) -> bool
+    @objc("localizedDescription") fn describe(e: Obj) -> Obj
+    fn rename_new(from: std.ffi.CStr, to: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "renamex_np"
+    fn copy(from: std.ffi.CStr, to: std.ffi.CStr, state: Option<Obj>, flags: u32) -> i32 fails { std.os.Errno } = "copyfile"
+    /// Whether reading may bring a file down from iCloud, for this thread or for the whole app.
+    fn io_policy(kind: i32, scope: i32, policy: i32) -> i32 = "setiopolicy_np"
+    fn image_source(u: Obj, options: Option<Obj>) -> Option<Obj> = "CGImageSourceCreateWithURL"
+    fn image_thumb(source: Obj, i: u64, options: Obj) -> Option<Obj> = "CGImageSourceCreateThumbnailAtIndex"
+    fn drop(o: Obj) = "CFRelease"
+    fn pool() -> Obj = "objc_autoreleasePoolPush"
+    fn end_pool(p: Obj) = "objc_autoreleasePoolPop"
+    // To wake the window's loop.
+    @objc_class("NSApplication") fn app_class() -> objc.ObjcClass
+    @objc("sharedApplication") fn shared(c: objc.ObjcClass) -> Obj
+    @objc_class("NSEvent") fn event_class() -> objc.ObjcClass
+    @objc("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:")
+    fn other_event(c: objc.ObjcClass, kind: u64, move at: objc.CgPoint, mods: u64, time: f64, window: i64, context: Option<Obj>, subtype: i16, a: i64, b: i64) -> Option<Obj>
+    @objc("postEvent:atStart:") fn post(app: Obj, e: Obj, first: bool)
+}
+
+const UTF8: u64 = 4
+
+/// A macOS string. It lives until the autorelease pool around the call ends.
+pub fn text(s: str) -> Obj needs { Mac } {
+    let .Some(o) = Mac.init_string(Mac.alloc(Mac.string_class()), s, s.len(), UTF8) else { return text("?") }
+    Mac.autorelease(o)
+}
+
+pub fn urls(paths: [str]) -> Obj needs { Mac } {
+    let list = Mac.array(Mac.array_class())
+    for p in paths { Mac.add(list, Mac.file_url(Mac.url_class(), text(p))) }
+    list
+}
+
+/// The same string for the thread that changes files.
+pub fn far_text(s: str) -> Obj needs { Files } {
+    let .Some(o) = Files.init_string(Files.alloc(Files.string_class()), s, s.len(), UTF8) else { return far_text("?") }
+    Files.autorelease(o)
+}
+
+/// `objc.with_autorelease_pool` for threads other than the window's.
+pub fn far_pool<R>(f: || -> R) -> R needs { Files } {
+    let p = Files.pool()
+    defer Files.end_pool(p)
+    f()
+}
+
+/// macOS asks whether the app may quit, from the Dock or at log out. The answer is no for now, and the
+/// event loop gets an event that makes it end by itself.
+@export("bf_should_quit")
+pub fn should_quit(_self: Obj, _sel: objc.ObjcSel, app: Obj) -> u64 {
+    provide { Mac } {
+        if Mac.other_event(Mac.event_class(), 15, objc.CgPoint.new(0.0, 0.0), 0, 0.0, 0, .None, 0, 1, 0) is .Some(e) { Mac.post(app, e, false) }
+        0
+    }
+}

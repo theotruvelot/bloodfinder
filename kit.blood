@@ -1,0 +1,199 @@
+/// The look: a pale machine with keys, dials and black screens. Colours, and the parts that everything
+/// on screen is made of.
+namespace bloodfinder.kit
+
+pub const BODY: u32 = 0xe3e2dcff
+pub const PAPER: u32 = 0xf8f7f3ff
+pub const INK: u32 = 0x1b1b19ff
+pub const SOFT: u32 = 0x65645eff
+pub const FAINT: u32 = 0x92918aff
+pub const EDGE: u32 = 0x0000001c
+/// On the black screens.
+pub const SCREEN: u32 = 0x0e0f10ff
+pub const GLOW: u32 = 0xf4f3eeff
+pub const DIM: u32 = 0x8f918dff
+pub const GRID: u32 = 0xffffff16
+
+pub const BLUE: u32 = 0x2f86ddff
+pub const GREEN: u32 = 0x2fa870ff
+pub const YELLOW: u32 = 0xf6b91aff
+pub const PINK: u32 = 0xec6fa8ff
+pub const VIOLET: u32 = 0x8a6be0ff
+pub const GREY: u32 = 0x9b9a94ff
+pub const RED: u32 = 0xff6a55ff
+
+pub fn tint(color: u32, alpha: u32) -> u32 { color & 0xffffff00 | alpha }
+
+/// Black or white, whichever reads better on a colour.
+pub fn over(color: u32) -> u32 {
+    let light = (color >> 24 & 0xff) * 299 + (color >> 16 & 0xff) * 587 + (color >> 8 & 0xff) * 114
+    if light > 118000 { INK } else { 0xffffffff }
+}
+
+pub fn count(t: str) -> f64 {
+    let n: u64 = 0
+    for _ in t.chars() { n += 1 }
+    n.to_f64()
+}
+
+/// What a file is, for its sign and its colour.
+@derive(Copy, Eq, Show)
+pub enum Kind { Folder, Text, Code, Data, Picture, Sound, Film, Pack, App, Other }
+
+pub fn kind(name: str, folder: bool) -> Kind {
+    let e = bloodfinder.names.ext(name)
+    if e == "app" { return .App }
+    if folder { return .Folder }
+    if e.is_empty() { return .Other }
+    let e = " $e "
+    if " md txt rst org tex pdf doc docx pages rtf odt epub log ".contains(e) { return .Text }
+    if " png jpg jpeg gif svg webp heic heif tif tiff bmp ico icns psd avif sketch fig ".contains(e) { return .Picture }
+    if " mp3 wav aif aiff flac m4a ogg mid midi ".contains(e) { return .Sound }
+    if " mp4 mov mkv avi webm m4v ".contains(e) { return .Film }
+    if " zip gz tgz tar bz2 xz 7z rar dmg pkg iso jar whl ".contains(e) { return .Pack }
+    if " json toml yaml yml ini conf cfg env lock plist xml csv tsv xls xlsx numbers sql db sqlite parquet ".contains(e) { return .Data }
+    if bloodfinder.links.readable(name) || " sh zsh bash rb php c h cpp hpp m swift java kt lua css scss html vue ipynb ".contains(e) { .Code } else { .Other }
+}
+
+pub fn Kind.color(k: Kind) -> u32 {
+    match k { .Folder => INK, .Text => GREEN, .Code => BLUE, .Data => YELLOW, .Picture => PINK, .Sound => 0xe5432dff, .Film => VIOLET, .Pack => 0x8b6a4aff, .App => GREY, .Other => GREY }
+}
+
+pub fn Kind.word(k: Kind) -> str {
+    match k { .Folder => "dossier", .Text => "texte", .Code => "code", .Data => "données", .Picture => "image", .Sound => "son", .Film => "vidéo", .Pack => "archive", .App => "app", .Other => "fichier" }
+}
+
+/// The sign of a kind of file, in a square of side `size`. `ink` is for folders.
+pub fn glyph(mut s: bloodfinder.scene.Scene, k: Kind, x: f64, y: f64, size: f64, ink: u32) {
+    let u = size / 16.0
+    if k == .Folder {
+        s.rect(x, y + 2.0 * u, 8.0 * u, 6.0 * u, 1.8 * u, ink)
+        s.rect(x, y + 4.5 * u, 16.0 * u, 10.0 * u, 2.2 * u, ink)
+        return
+    }
+    let c = k.color()
+    let on = over(c)
+    s.rect(x + 1.0 * u, y + 1.0 * u, 14.0 * u, 14.0 * u, 3.0 * u, c)
+    match k {
+        .Text => for i in 0..3 { s.rect(x + 4.0 * u, y + (4.6 + i.to_f64() * 2.7) * u, (if i == 2 { 5.0 } else { 8.0 }) * u, 1.3 * u, 0.0, on) },
+        .Code => {
+            s.line(x + 6.6 * u, y + 5.2 * u, x + 4.0 * u, y + 8.0 * u, 1.3 * u, on)
+            s.line(x + 4.0 * u, y + 8.0 * u, x + 6.6 * u, y + 10.8 * u, 1.3 * u, on)
+            s.line(x + 9.4 * u, y + 5.2 * u, x + 12.0 * u, y + 8.0 * u, 1.3 * u, on)
+            s.line(x + 12.0 * u, y + 8.0 * u, x + 9.4 * u, y + 10.8 * u, 1.3 * u, on)
+        },
+        .Data => for i in 0..4 { s.rect(x + (4.4 + (i % 2).to_f64() * 4.2) * u, y + (4.4 + (i / 2).to_f64() * 4.2) * u, 3.0 * u, 3.0 * u, 0.0, on) },
+        .Picture => {
+            s.dot(x + 5.8 * u, y + 5.8 * u, 1.5 * u, on)
+            s.line(x + 3.6 * u, y + 12.0 * u, x + 8.6 * u, y + 7.4 * u, 1.3 * u, on)
+            s.line(x + 8.6 * u, y + 7.4 * u, x + 12.4 * u, y + 11.2 * u, 1.3 * u, on)
+        },
+        .Sound => {
+            let tall: Vec<f64> = [3.0, 7.0, 5.0, 8.0]
+            for i in 0..4 { s.rect(x + (4.0 + i.to_f64() * 2.3) * u, y + (8.0 - tall[i] / 2.0) * u, 1.3 * u, tall[i] * u, 0.0, on) }
+        },
+        .Film => for i in 0..5 { s.rect(x + (5.8 + i.to_f64() * 1.1) * u, y + (4.6 + i.to_f64() * 0.7) * u, 1.2 * u, (6.8 - i.to_f64() * 1.4) * u, 0.0, on) },
+        .Pack => for i in 0..4 { s.rect(x + (if i % 2 == 0 { 6.2 } else { 8.2 }) * u, y + (3.4 + i.to_f64() * 2.4) * u, 1.8 * u, 1.8 * u, 0.0, on) },
+        _ => s.dot(x + 8.0 * u, y + 8.0 * u, 1.8 * u, on),
+    }
+}
+
+/// How wide a key must be for what is written on it.
+pub fn cap_wide(label: str, high: f64) -> f64 { std.num.max(high, count(label) * high * 0.36 + high * 0.55) }
+
+/// A key, as if you could press it.
+pub fn cap(mut s: bloodfinder.scene.Scene, x: f64, y: f64, w: f64, h: f64, label: str, color: u32) {
+    let r = h * 0.24
+    let deep = std.num.max(h * 0.07, 1.0)
+    s.rect(x - 0.5, y + deep, w + 1.0, h, r, 0x00000038)
+    s.rect(x, y, w, h, r, color)
+    s.rect(x + 1.0, y + 1.0, w - 2.0, h * 0.5, r, 0xffffff1c)
+    s.stroke(x, y, w, h, r, 0x00000026)
+    let n = count(label)
+    let size = if n <= 1.0 { h * 0.46 } else if n <= 3.0 { h * 0.38 } else { std.num.max(h * 0.3, 9.5) }
+    s.text(label, x, y + (h - size * 1.2) / 2.0, w, size, bloodfinder.scene.CENTER | bloodfinder.scene.BOLD, over(color))
+}
+
+/// A row of keys to press one after the other. Returns how wide it is.
+pub fn caps(mut s: bloodfinder.scene.Scene, x: f64, y: f64, h: f64, keys: str) -> f64 {
+    let at = x
+    for k in keys.split(" ") {
+        if k.is_empty() { continue }
+        let w = cap_wide(k, h)
+        s.rect(at, y + 1.0, w, h, h * 0.24, 0x00000030)
+        s.rect(at, y, w, h, h * 0.24, PAPER)
+        s.stroke(at, y, w, h, h * 0.24, 0x00000026)
+        let size = h * 0.58
+        s.text(k, at, y + (h - size * 1.2) / 2.0, w, size, bloodfinder.scene.CENTER | bloodfinder.scene.BOLD, INK)
+        at += w + 3.0
+    }
+    at - x
+}
+
+/// Sine and cosine of an angle within a turn of a dial, by their series.
+pub fn turn(a: f64) -> (f64, f64) {
+    let sin: f64 = 0.0
+    let cos: f64 = 0.0
+    let term: f64 = 1.0
+    for n in 0..18 {
+        let part = if n % 4 < 2 { term } else { 0.0 - term }
+        if n % 2 == 0 { cos += part } else { sin += part }
+        term = term * a / (n + 1).to_f64()
+    }
+    (sin, cos)
+}
+
+/// A dial turned to `v`, from 0 to 1, with a ring of lights up to there.
+pub fn dial(mut s: bloodfinder.scene.Scene, x: f64, y: f64, r: f64, color: u32, v: f64) {
+    let v = std.num.clamp(v, 0.0, 1.0)
+    for i in 0..11 {
+        let t = i.to_f64() / 10.0
+        let (sin, cos) = turn((t - 0.5) * 4.7)
+        s.dot(x + sin * (r + 5.0), y - cos * (r + 5.0), 1.1, if t <= v + 0.001 { INK } else { 0x00000034 })
+    }
+    s.dot(x, y + 2.0, r + 0.5, 0x00000038)
+    s.dot(x, y, r, color)
+    s.dot(x, y, r * 0.74, 0xffffff24)
+    let (sin, cos) = turn((v - 0.5) * 4.7)
+    s.line(x + sin * r * 0.3, y - cos * r * 0.3, x + sin * r * 0.88, y - cos * r * 0.88, 2.2, over(color))
+}
+
+/// A black screen set in the machine.
+pub fn screen(mut s: bloodfinder.scene.Scene, x: f64, y: f64, w: f64, h: f64) {
+    s.rect(x, y, w, h + 1.0, 9.0, 0xffffff90)
+    s.rect(x, y, w, h, 9.0, SCREEN)
+}
+
+/// Dots at the crossings of a grid.
+pub fn grid(mut s: bloodfinder.scene.Scene, x: f64, y: f64, w: f64, h: f64, step: f64) {
+    let j = 1.0
+    while j * step < h {
+        let i = 1.0
+        while i * step < w {
+            s.rect(x + i * step, y + j * step, 1.0, 1.0, 0.0, 0xffffff2c)
+            i += 1.0
+        }
+        j += 1.0
+    }
+}
+
+/// The holes of a loudspeaker.
+pub fn holes(mut s: bloodfinder.scene.Scene, x: f64, y: f64, columns: u64, rows: u64) {
+    for j in 0..rows { for i in 0..columns { s.dot(x + i.to_f64() * 6.0, y + j.to_f64() * 6.0, 1.4, 0x00000050) } }
+}
+
+/// A light, on or off.
+pub fn led(mut s: bloodfinder.scene.Scene, x: f64, y: f64, r: f64, color: u32, on: bool) {
+    if on { s.dot(x, y, r * 2.0, tint(color, 0x40)) }
+    s.dot(x, y, r, if on { color } else { 0x00000030 })
+}
+
+/// A sheet laid over the machine.
+pub fn sheet(mut s: bloodfinder.scene.Scene, x: f64, y: f64, w: f64, h: f64) {
+    for i in 0..4 { s.rect(x - 1.0 - i.to_f64() * 2.0, y + 2.0 + i.to_f64() * 2.0, w + 2.0 + i.to_f64() * 4.0, h + i.to_f64() * 2.0, 16.0 + i.to_f64() * 2.0, 0x00000018) }
+    s.rect(x, y, w, h, 14.0, BODY)
+    s.stroke(x, y, w, h, 14.0, 0xffffff80)
+}
+
+/// A number on two digits at least, as on a counter.
+pub fn digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }

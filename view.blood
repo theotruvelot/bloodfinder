@@ -1,0 +1,734 @@
+/// Draws the app as a small machine: keys and dials on a pale body, black screens for what is looked at.
+/// The dials and the lights show real things.
+namespace bloodfinder.view
+
+pub const ROW: f64 = 26.0
+/// The window's own buttons are on its left.
+pub const HEAD: f64 = 48.0
+const FOOT: f64 = 88.0
+const EDGE: f64 = 10.0
+const SIDE: f64 = 280.0
+
+const BOLD: u32 = bloodfinder.scene.BOLD
+const MONO: u32 = bloodfinder.scene.MONO
+const RIGHT: u32 = bloodfinder.scene.RIGHT
+const CENTER: u32 = bloodfinder.scene.CENTER
+const MIDDLE: u32 = bloodfinder.scene.MIDDLE
+const THIN: u32 = bloodfinder.scene.THIN
+
+const BODY: u32 = bloodfinder.kit.BODY
+const PAPER: u32 = bloodfinder.kit.PAPER
+const INK: u32 = bloodfinder.kit.INK
+const SOFT: u32 = bloodfinder.kit.SOFT
+const FAINT: u32 = bloodfinder.kit.FAINT
+const GLOW: u32 = bloodfinder.kit.GLOW
+const DIM: u32 = bloodfinder.kit.DIM
+const YELLOW: u32 = bloodfinder.kit.YELLOW
+
+pub struct Plan { left: f64, middle: f64, right: f64, top: f64, high: f64, rows: u64 }
+
+pub fn plan(w: f64, h: f64) -> Plan {
+    let left = if w < 760.0 { EDGE } else { std.f64.floor(w * 0.18) }
+    let right = if w < 600.0 { 0.0 } else { std.f64.floor(w * 0.36) }
+    let high = h - HEAD - FOOT
+    Plan { left, middle: w - left - right - EDGE, right, top: HEAD, high, rows: std.num.max(((high - 10.0) / ROW).to_u64(), 1) }
+}
+
+pub fn first(at: u64, n: u64, rows: u64) -> u64 {
+    if n <= rows { return 0 }
+    let half = rows / 2
+    std.num.min(if at > half { at - half } else { 0 }, n - rows)
+}
+
+fn nice(s: str) -> str { bloodfinder.names.clean(s) }
+
+pub fn draw(a: bloodfinder.app.App, w: f64, h: f64) -> bloodfinder.scene.Scene needs { bloodfinder.desk.Desk } {
+    let s = bloodfinder.scene.Scene.new()
+    let p = plan(w, h)
+    s.rect(0.0, 0.0, w, h, 0.0, BODY)
+    if a.over is .Help { help(mut s, a, w, h) } else if a.big { large(mut s, a, w, h) } else if a.mapped() { graph(mut s, a, w, h) } else {
+        if p.left > EDGE { rows(mut s, a, a.up, 0.0, p.left, p, false) }
+        s.rect(p.left, p.top + 1.0, p.middle, p.high, 9.0, 0x00000028)
+        s.rect(p.left, p.top, p.middle, p.high, 9.0, PAPER)
+        rows(mut s, a, a.tabs[a.tab], p.left, p.middle, p, true)
+        if p.right > 0.0 {
+            let x = p.left + p.middle + EDGE
+            peek(mut s, a, x, p.top, w - x - EDGE, p.high)
+        }
+    }
+    head(mut s, a, w)
+    foot(mut s, a, w, h)
+    match a.over {
+        .Asking { what } => asking(mut s, a, what, w, h),
+        .Finding | .Commands | .With => palette(mut s, a, w, h),
+        .Agent => proposal(mut s, a, w, h),
+        .Card { n } => card(mut s, a, n, w, h),
+        .Help => {},
+        .Nothing => if a.pressed.len() > 0 { keys(mut s, a, w, h) },
+    }
+    s
+}
+
+fn head(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, w: f64) {
+    let t = a.tabs[a.tab]
+    let holes = w > 820.0
+    let end = w - EDGE - (if holes { 74.0 } else { 0.0 })
+    if holes { bloodfinder.kit.holes(mut s, w - EDGE - 58.0, 13.0, 10, 4) }
+    let n = a.tabs.len()
+    let wide = if n > 1 { std.num.min(n.to_f64() * 118.0, w * 0.5) } else { 0.0 }
+    let room = end - wide - 100.0
+    s.text(nice(bloodfinder.names.short(a.here(), a.home)), 84.0, 6.0, room, 14.0, BOLD | MIDDLE, INK)
+    let under = if !t.filter.is_empty() { "filtre  ${nice(t.filter)}   ${t.shown.len()} sur ${t.all.len()}" } else if a.mapped() { "graphe" } else {
+        let folders: u64 = 0
+        for i in t.shown { if t.all[i].folder { folders += 1 } }
+        "${many(folders, "dossier")}  ${many(t.shown.len() - folders, "fichier")}${if t.all.len() > t.shown.len() { "  ${t.all.len() - t.shown.len()} cachés" } else { "" }}"
+    }
+    if !t.filter.is_empty() { bloodfinder.kit.led(mut s, 88.0, 33.5, 2.5, a.c.accent, true) }
+    s.text(under, if t.filter.is_empty() { 84.0 } else { 97.0 }, 26.0, room - 13.0, 10.5, MONO, SOFT)
+    if n < 2 { return }
+    let each = wide / n.to_f64()
+    for i in 0..n {
+        let x = end - wide + i.to_f64() * each
+        let on = i == a.tab
+        bloodfinder.kit.cap(mut s, x, 9.0, each - 6.0, 27.0, "", if on { INK } else { PAPER })
+        bloodfinder.kit.led(mut s, x + 11.0, 22.5, 2.5, a.c.accent, on)
+        s.text("${i + 1}", x + 19.0, 16.0, 12.0, 10.5, MONO | BOLD, if on { GLOW } else { SOFT })
+        s.text(nice(bloodfinder.names.leaf(a.tabs[i].dir)), x + 31.0, 15.0, each - 44.0, 11.5, 0, if on { GLOW } else { INK })
+    }
+}
+
+fn many(n: u64, thing: str) -> str { "$n $thing${if n > 1 { "s" } else { "" }}" }
+
+// The keys, the counter and the dials at the bottom
+
+/// A key of the bottom row: where it is, what it does, and what is written on it and under it.
+pub struct Pad { x: f64, w: f64, action: str, key: str, text: str, color: u32 }
+
+const PAD: f64 = 42.0
+/// Room that the counter's screen needs.
+const COUNTER: f64 = 270.0
+const DIAL: f64 = 58.0
+
+fn dials(w: f64) -> f64 { if w < 1000.0 { 0.0 } else { DIAL * 4.0 + 8.0 } }
+
+pub fn pads(a: bloodfinder.app.App, w: f64) -> Vec<Pad> {
+    let list: Vec<(str, str, u32)> = if a.mapped() {
+        [("graph", "liste", PAPER), ("neighbor", "lien", PAPER), ("open", "ouvrir", PAPER), ("open_with", "avec", a.c.accent), ("graph_tree", "dossiers", PAPER), ("zoom_fit", "tout", PAPER), ("help", "aide", INK)]
+    } else {
+        [("find", "chercher", PAPER), ("graph", "graphe", PAPER), ("preview", "aperçu", PAPER), ("open_with", "ouvrir avec", a.c.accent), ("undo", "annuler", PAPER), ("commands", "actions", INK), ("help", "aide", INK)]
+    }
+    let out: Vec<Pad> = []
+    let x = EDGE + 4.0
+    let end = w - dials(w) - COUNTER
+    for (action, text, color) in list {
+        let key = a.c.keys(action)
+        if key.is_empty() { continue }
+        let wide = std.num.max(bloodfinder.kit.cap_wide(key, PAD), PAD)
+        if x + wide > end { break }
+        out.push(Pad { x, w: wide, action: action.clone(), key, text: text.clone(), color })
+        x += wide + 16.0
+    }
+    out
+}
+
+fn foot(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, w: f64, h: f64) {
+    let y = h - FOOT + 13.0
+    let x = EDGE
+    for p in pads(a, w) {
+        bloodfinder.kit.cap(mut s, p.x, y, p.w, PAD, p.key, p.color)
+        s.text(p.text, p.x - 14.0, y + PAD + 7.0, p.w + 28.0, 10.0, CENTER, SOFT)
+        x = p.x + p.w + 22.0
+    }
+    let end = w - dials(w) - EDGE
+    counter(mut s, a, x, y - 3.0, end - x, FOOT - 22.0)
+    if dials(w) == 0.0 { return }
+    let show: Vec<(str, f64, u32)> = if a.mapped() {
+        let g = a.atlas[0].graph
+        [("point", part(g.sel, g.nodes.len()), bloodfinder.kit.BLUE), ("zoom", (g.zoom - 0.2) / 2.8, bloodfinder.kit.GREEN), ("liens", part(g.nodes[g.sel].links, 12), 0xc9c7c0ff), ("annulable", part(a.history.past.len(), 21), a.c.accent)]
+    } else {
+        let t = a.tabs[a.tab]
+        let sort: (str, f64) = match a.order.sort { "name" => ("nom", 0.0), "size" => ("taille", 0.333), "date" => ("date", 0.667), _ => ("type", 1.0) }
+        [("ligne", part(t.at, t.shown.len()), bloodfinder.kit.BLUE), ("tri ${sort.0}", sort.1, bloodfinder.kit.GREEN), ("marqués", if t.shown.len() == 0 { 0.0 } else { t.marks.len().to_f64() / t.shown.len().to_f64() }, 0xc9c7c0ff), ("annulable", part(a.history.past.len(), 21), a.c.accent)]
+    }
+    for i in 0..show.len() {
+        let cx = end + EDGE + 4.0 + DIAL * (i.to_f64() + 0.5)
+        bloodfinder.kit.dial(mut s, cx, y + 20.0, 16.0, show[i].2, show[i].1)
+        s.text(show[i].0, cx - DIAL / 2.0, y + PAD + 7.0, DIAL, 10.0, CENTER, SOFT)
+    }
+}
+
+/// How far `i` is among `n`, from 0 to 1.
+fn part(i: u64, n: u64) -> f64 { if n < 2 { 0.0 } else { i.to_f64() / (n - 1).to_f64() } }
+
+/// The small screen: a big number, and what the app has to say.
+fn counter(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, x: f64, y: f64, w: f64, h: f64) {
+    bloodfinder.kit.screen(mut s, x, y, w, h)
+    let (at, n) = if a.mapped() { (a.atlas[0].graph.sel + 1, a.atlas[0].graph.nodes.len()) } else {
+        let t = a.tabs[a.tab]
+        (if t.shown.len() == 0 { 0 } else { t.at + 1 }, t.shown.len())
+    }
+    let waiting = a.count > 0 || a.pressed.len() > 0
+    let big = if a.count > 0 { "${a.count}" } else if a.pressed.len() > 0 { bloodfinder.config.shown_all(a.pressed) } else { bloodfinder.kit.digits(at) }
+    let wide = std.num.min(bloodfinder.kit.count(big) * 22.0 + 4.0, w * 0.4)
+    s.text(big, x + 14.0, y + (if waiting { 3.0 } else { 9.0 }), wide + 6.0, 36.0, MONO | THIN, if waiting { a.c.accent } else { GLOW })
+    s.text(if waiting { "touches" } else { "sur ${bloodfinder.kit.digits(n)}" }, x + 16.0, y + h - 17.0, 90.0, 9.5, MONO, DIM)
+    let left = x + 14.0 + std.num.max(wide, 60.0) + 14.0
+    let room = x + w - left - 14.0
+    s.rect(left - 9.0, y + 12.0, 1.0, h - 24.0, 0.0, 0xffffff30)
+    let (top, color, under) = says(a)
+    s.text(top, left + 3.0, y + 13.0, room, 13.0, BOLD | MIDDLE, color)
+    s.text(under, left + 3.0, y + 36.0, room, 10.5, MONO | MIDDLE, DIM)
+    let .Some(j) = a.job else { return }
+    // One light per step, up to what fits.
+    let lights = std.num.min(j.steps.len(), std.num.max((room / 9.0).to_u64(), 1))
+    for i in 0..lights { s.rect(left + 3.0 + i.to_f64() * 9.0, y + h - 9.0, 6.0, 3.0, 1.0, if i * j.steps.len() < (j.at + 1) * lights { a.c.accent } else { 0xffffff30 }) }
+}
+
+/// The two lines of the small screen.
+fn says(a: bloodfinder.app.App) -> (str, u32, str) {
+    if a.job is .Some(j) { return (j.title.clone(), GLOW, "étape ${j.at + 1} sur ${j.steps.len()}   Esc arrête") }
+    if !a.note.is_empty() {
+        // What doesn't fit on the first line goes on the second.
+        let (one, two) = split(a.note, 46)
+        return (one, if a.bad { bloodfinder.kit.RED } else { GLOW }, two)
+    }
+    if a.proposals.len() > 0 && !(a.over is .Agent) { return ("L'agent propose : ${a.proposals[0].title}", YELLOW, "${a.c.keys("agent")} pour voir") }
+    if a.over is .Help { return ("Tous les raccourcis", GLOW, "↓ ↑ défiler   Esc fermer") }
+    if a.mapped() {
+        let g = a.atlas[0].graph
+        let links: u64 = 0
+        for e in g.edges { if e.link { links += 1 } }
+        return (nice(g.nodes[g.sel].name), GLOW, "${many(links, "lien")} en tout${if g.skipped > 0 { "   trop grand pour tout montrer" } else { "" }}${if a.atlas[0].reading() { "   lecture…" } else { "" }}")
+    }
+    let t = a.tabs[a.tab]
+    if t.marks.len() > 0 {
+        let sum: u64 = 0
+        for e in t.all { if t.marks.contains(e.name) && !e.folder { sum += e.size } }
+        return (many(t.marks.len(), "marqué"), YELLOW, if sum > 0 { "${bloodfinder.names.size(sum)} de fichiers" } else { "" })
+    }
+    let .Some(e) = t.entry() else { return ("vide", DIM, "") }
+    let k = bloodfinder.kit.kind(e.name, e.folder)
+    (nice(e.name), GLOW, "${k.word()}${if e.folder { "" } else { "   ${bloodfinder.names.size(e.size)}" }}${if e.link { "   lien" } else { "" }}")
+}
+
+/// Cuts a sentence between two words, near `most` characters.
+fn split(t: str, most: u64) -> (str, str) {
+    if t.len() <= most { return (t.clone(), "") }
+    let at: u64 = 0
+    let n: u64 = 0
+    let cut: u64 = 0
+    while at < t.len() && n <= most {
+        if t.byte(at) == ' ' { cut = at }
+        at = std.text.next_grapheme(t, at)
+        n += 1
+    }
+    if at >= t.len() || cut == 0 { return (t.clone(), "") }
+    (t[0..cut].clone(), t[cut + 1..t.len()].clone())
+}
+
+// Folders
+
+fn rows(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, t: bloodfinder.tab.Tab, x: f64, w: f64, p: Plan, main: bool) needs { bloodfinder.desk.Desk } {
+    if main && t.shown.len() == 0 {
+        let why = if !t.error.is_empty() { t.error.clone() } else if !t.filter.is_empty() { "Rien ne correspond à « ${nice(t.filter)} »." } else if t.all.len() > 0 { "Seulement des fichiers cachés. ${a.c.keys("hidden")} les montre." } else { "Dossier vide." }
+        s.text("0", x, p.top + 24.0, w, 84.0, CENTER | THIN, INK)
+        s.block(why, x + 24.0, p.top + 136.0, w - 48.0, 120.0, 13.0, CENTER, SOFT)
+        return
+    }
+    let from = first(t.at, t.shown.len(), p.rows)
+    let dated = main && w > 430.0
+    let lead: f64 = if dated { 36.0 } else { 12.0 }
+    for i in from..std.num.min(from + p.rows, t.shown.len()) {
+        let e = t.all[t.shown[i]]
+        let y = p.top + 5.0 + (i - from).to_f64() * ROW
+        let on = i == t.at
+        let marked = main && t.marks.contains(e.name)
+        let ink = if on && main { bloodfinder.kit.over(a.c.accent) } else { INK }
+        let soft = if on && main { ink } else { SOFT }
+        if on { s.rect(x + (if main { 5.0 } else { 8.0 }), y, w - (if main { 10.0 } else { 16.0 }), ROW, 6.0, if main { a.c.accent } else { PAPER }) } else if marked { s.rect(x + 5.0, y + 1.0, w - 10.0, ROW - 2.0, 5.0, bloodfinder.kit.tint(YELLOW, 0x70)) }
+        if marked && on { s.rect(x + 5.0, y, 27.0, ROW, 6.0, YELLOW) }
+        // How far from the cursor, which is the number to type before `j` or `k`.
+        if dated { s.text(if on { bloodfinder.kit.digits(i + 1) } else { "${if i > t.at { i - t.at } else { t.at - i }}" }, x + 8.0, y + 7.0, 22.0, 9.5, MONO | RIGHT, if on { ink } else { FAINT }) }
+        let full = bloodfinder.names.join(t.dir, e.name)
+        let k = bloodfinder.kit.kind(e.name, e.folder)
+        let gone = main && a.cut.contains(full) || e.hidden()
+        let left: f64 = x + (if main { lead } else { 16.0 })
+        if k == .App { s.icon(full, left - 1.0, y + 4.0, 18.0) } else { bloodfinder.kit.glyph(mut s, k, left, y + 5.0, 16.0, if on || main { ink } else { SOFT }) }
+        let side = if !main { 0.0 } else if dated { 208.0 } else { 70.0 }
+        let color = if gone && !on { FAINT } else if main || on { ink } else { SOFT }
+        s.text("${nice(e.name)}${if e.link { "  ↗" } else { "" }}", left + 25.0, y + 4.5, x + w - left - 25.0 - 14.0 - side, 13.0, MIDDLE | (if marked || on { BOLD } else { 0u32 }), color)
+        if !main { continue }
+        if !e.folder { s.text(bloodfinder.names.size(e.size), x + w - 14.0 - side, y + 6.0, 68.0, 11.0, MONO | RIGHT, soft) }
+        if dated { s.text(bloodfinder.names.date(e.ns, bloodfinder.desk.Desk.offset(e.ns / 1000000000)), x + w - 14.0 - 126.0, y + 6.0, 126.0, 11.0, MONO | RIGHT, soft) }
+    }
+}
+
+/// The screen on the right: what is under the cursor.
+fn peek(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, x: f64, y: f64, w: f64, h: f64) {
+    bloodfinder.kit.screen(mut s, x, y, w, h)
+    let p = a.peek
+    if p.path.is_empty() { return bloodfinder.kit.grid(mut s, x, y, w, h, 24.0) }
+    caption(mut s, p, x + 16.0, y + 13.0, w - 32.0)
+    s.clip(x, y, w, h)
+    inside(mut s, a, x + 16.0, y + 60.0, w - 32.0, h - 72.0, 11.0)
+    s.unclip()
+}
+
+/// What a preview is, over its name.
+fn caption(mut s: bloodfinder.scene.Scene, p: bloodfinder.app.Peek, x: f64, y: f64, w: f64) {
+    let name = bloodfinder.names.leaf(p.path)
+    let k = bloodfinder.kit.kind(name, p.list.len() > 0 || p.error == "dossier vide")
+    let e = bloodfinder.names.ext(name)
+    s.dot(x + 3.0, y + 6.0, 3.0, if k == .Folder { GLOW } else { k.color() })
+    s.text(k.word(), x + 13.0, y, w * 0.5, 10.0, MONO, DIM)
+    if k != .Folder && !e.is_empty() { s.text(e, x + w * 0.5, y, w * 0.5, 10.0, MONO | RIGHT, DIM) }
+    s.text(nice(name), x, y + 17.0, w, 14.0, BOLD | MIDDLE, GLOW)
+}
+
+fn inside(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, x: f64, y: f64, w: f64, h: f64, size: f64) {
+    let p = a.peek
+    if p.picture { return s.image(p.path, x, y, w, h) }
+    if !p.text.is_empty() {
+        let line = size * 1.5
+        let n: u64 = 0
+        s.clip(x, y, w, h)
+        for l in p.text.lines() {
+            if (n + 1).to_f64() * line > h { break }
+            s.text(nice(if l.len() > 1200 { cut(l, 300) } else { l.clone() }), x, y + n.to_f64() * line, w, size, MONO, 0xd0d1ccff)
+            n += 1
+        }
+        s.unclip()
+        return
+    }
+    if p.list.len() > 0 { return contents(mut s, p, x, y, w, h) }
+    let name = bloodfinder.names.leaf(p.path)
+    let k = bloodfinder.kit.kind(name, false)
+    if p.error == "dossier vide" {
+        s.text("0", x, y + h * 0.16, w, 96.0, CENTER | THIN, GLOW)
+        return s.text(p.error, x, y + h * 0.16 + 124.0, w, 11.0, CENTER | MONO, DIM)
+    }
+    if k == .App {
+        let icon = std.num.min(std.num.min(w, h) * 0.5, 128.0)
+        return s.icon(p.path, x + (w - icon) / 2.0, y + h * 0.16, icon)
+    }
+    let side = std.num.min(std.num.min(w, h) * 0.34, 96.0)
+    bloodfinder.kit.glyph(mut s, k, x + (w - side) / 2.0, y + h * 0.18, side, GLOW)
+    let under = y + h * 0.18 + side + 14.0
+    // Nothing to show, so its size gets the room.
+    let known = if a.mapped() { Option<bloodfinder.tab.Entry>.None } else { a.tabs[a.tab].entry() }
+    if known is .Some(e) { if e.name == name { s.text(bloodfinder.names.size(e.size), x, under, w, 44.0, CENTER | THIN, GLOW) } }
+    s.block(p.error, x, under + 66.0, w, 60.0, 11.0, CENTER | MONO, DIM)
+}
+
+/// A folder seen from outside: how many things, of which kinds, and their names.
+fn contents(mut s: bloodfinder.scene.Scene, p: bloodfinder.app.Peek, x: f64, y: f64, w: f64, h: f64) {
+    let top = y
+    if h > 200.0 {
+        s.text("${p.list.len()}", x - 3.0, y - 8.0, w, 58.0, THIN, GLOW)
+        let kinds: Vec<bloodfinder.kit.Kind> = [.Folder, .Code, .Text, .Data, .Picture, .Sound, .Film, .Pack, .App, .Other]
+        let sums: Vec<u64> = Vec.filled(kinds.len(), 0)
+        for e in p.list {
+            let k = bloodfinder.kit.kind(e.name, e.folder)
+            for i in 0..kinds.len() { if kinds[i] == k { sums[i] += 1 } }
+        }
+        let at = x
+        let n = p.list.len().to_f64()
+        let right = x + w
+        let words: f64 = 0.0
+        for i in 0..kinds.len() {
+            if sums[i] == 0 { continue }
+            let color = if kinds[i] == .Folder { GLOW } else { kinds[i].color() }
+            let wide = w * sums[i].to_f64() / n
+            s.rect(at, y + 66.0, std.num.max(wide - 2.0, 1.0), 7.0, 1.5, color)
+            at += wide
+            // The commonest kinds by name, at the right of the big number.
+            if words < 4.0 {
+                s.text("${kinds[i].word()} ${sums[i]}", right - 130.0, y + words * 14.0, 118.0, 10.0, MONO | RIGHT, DIM)
+                s.dot(right - 4.0, y + 6.0 + words * 14.0, 2.5, color)
+                words += 1.0
+            }
+        }
+        top = y + 90.0
+    }
+    let n = std.num.min(((y + h - top) / ROW).to_u64(), p.list.len())
+    for i in 0..n {
+        let e = p.list[i]
+        let line = top + i.to_f64() * ROW
+        let k = bloodfinder.kit.kind(e.name, e.folder)
+        if k == .App { s.icon(bloodfinder.names.join(p.path, e.name), x - 1.0, line + 3.0, 18.0) } else { bloodfinder.kit.glyph(mut s, k, x, line + 4.0, 16.0, GLOW) }
+        s.text(nice(e.name), x + 25.0, line + 4.0, w - 25.0, 12.5, MIDDLE, 0xd0d1ccff)
+    }
+}
+
+fn cut(l: str, most: u64) -> str {
+    let at: u64 = 0
+    for _ in 0..most { if at < l.len() { at = std.text.next_grapheme(l, at) } }
+    l[0..at].clone()
+}
+
+fn large(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, w: f64, h: f64) {
+    bloodfinder.kit.screen(mut s, EDGE, HEAD, w - EDGE * 2.0, h - HEAD - FOOT)
+    caption(mut s, a.peek, EDGE + 22.0, HEAD + 16.0, w - EDGE * 2.0 - 44.0)
+    inside(mut s, a, EDGE + 22.0, HEAD + 66.0, w - EDGE * 2.0 - 44.0, h - HEAD - FOOT - 82.0, 13.0)
+}
+
+// The graph
+
+fn hue(n: bloodfinder.graph.Node) -> u32 { if n.folder { GLOW } else { bloodfinder.kit.kind(n.name, false).color() } }
+
+fn graph(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, w: f64, h: f64) {
+    let side = if w < 700.0 { 0.0 } else { SIDE }
+    let wide = w - side
+    let high = h - HEAD - FOOT
+    let left = EDGE
+    let right = wide - (if side > 0.0 { 0.0 } else { EDGE })
+    bloodfinder.kit.screen(mut s, left, HEAD, right - left, high)
+    bloodfinder.kit.grid(mut s, left, HEAD, right - left, high, 28.0)
+    let g = a.atlas[0].graph
+    if a.atlas[0].ix is .None { return s.text("lecture du dossier…", left, HEAD + high / 2.0, right - left, 12.0, CENTER | MONO, DIM) }
+    let near = g.near(g.sel)
+    let x: Vec<f64> = Vec.with_capacity(g.nodes.len())
+    let y: Vec<f64> = Vec.with_capacity(g.nodes.len())
+    for n in g.nodes {
+        x.push((n.x - g.cx) * g.zoom + wide / 2.0)
+        y.push((n.y - g.cy) * g.zoom + HEAD + high / 2.0)
+    }
+    s.clip(left, HEAD, right - left, high)
+    // The cursor's lines, as on an instrument.
+    s.rect(left, y[g.sel], right - left, 1.0, 0.0, bloodfinder.kit.tint(a.c.accent, 0x58))
+    s.rect(x[g.sel], HEAD, 1.0, high, 0.0, bloodfinder.kit.tint(a.c.accent, 0x58))
+    for e in g.edges {
+        if !e.link && !g.tree { continue }
+        let mine = e.a == g.sel || e.b == g.sel
+        let color = if e.link { if mine { a.c.accent } else { 0xf4f3eea0 } } else if mine { 0xffffff70 } else { 0xffffff2a }
+        s.line(x[e.a], y[e.a], x[e.b], y[e.b], if e.link && mine { 2.0 } else { 1.0 }, color)
+    }
+    let order: Vec<u64> = []
+    for i in 0..g.nodes.len() { order.push(i) }
+    let weight: Vec<u64> = []
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        weight.push(if i == g.sel { 1000000 } else if near.contains(i) { 100000 } else if n.folder { 5000 - std.num.min(n.depth * 500, 4000) } else { n.links * 100 })
+    }
+    order.sort_by { i, j => weight[j].cmp(weight[i]) }
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        let r = std.num.min(if n.folder { 5.0 } else { 4.0 } + std.f64.sqrt(n.links.to_f64()) * 1.6, 13.0) * std.num.clamp(g.zoom, 0.6, 1.6)
+        if i == g.sel {
+            s.dot(x[i], y[i], r + 7.0, a.c.accent)
+            s.dot(x[i], y[i], r + 5.0, bloodfinder.kit.SCREEN)
+        }
+        if n.folder {
+            s.rect(x[i] - r, y[i] - r, r * 2.0, r * 2.0, r * 0.4, if i == g.sel { a.c.accent } else { GLOW })
+            if i != g.sel { s.rect(x[i] - r + 1.5, y[i] - r + 1.5, r * 2.0 - 3.0, r * 2.0 - 3.0, r * 0.2, bloodfinder.kit.SCREEN) }
+        } else { s.dot(x[i], y[i], r, if i == g.sel { a.c.accent } else { hue(n) }) }
+    }
+    let taken: Vec<(f64, f64, f64)> = []
+    for i in order {
+        let n = g.nodes[i]
+        let long = std.num.min(bloodfinder.kit.count(n.name) * 7.0, 180.0) + 8.0
+        let lx = x[i] - long / 2.0
+        let ly = y[i] + 14.0
+        if lx > right || lx + long < left || ly < HEAD || ly > HEAD + high { continue }
+        let free = true
+        for (ox, oy, ow) in taken { if lx < ox + ow && ox < lx + long && std.f64.abs(ly - oy) < 14.0 { free = false } }
+        if !free && i != g.sel { continue }
+        taken.push((lx, ly, long))
+        s.text(nice(n.name), lx, ly, long, 10.5, MONO | CENTER | MIDDLE | (if i == g.sel { BOLD } else { 0u32 }), if i == g.sel { a.c.accent } else if near.contains(i) { GLOW } else { DIM })
+    }
+    s.text("x ${g.nodes[g.sel].x.to_i64()}  y ${g.nodes[g.sel].y.to_i64()}  zoom ${(g.zoom * 100.0).to_i64()} %", left + 14.0, HEAD + 11.0, 300.0, 10.0, MONO, DIM)
+    s.unclip()
+    if side == 0.0 { return }
+    let left = wide + EDGE
+    let room = side - EDGE * 2.0
+    let n = g.nodes[g.sel]
+    let k = bloodfinder.kit.kind(n.name, n.folder)
+    if k == .App { s.icon(n.path, left + 4.0, HEAD + 4.0, 34.0) } else { bloodfinder.kit.glyph(mut s, k, left + 4.0, HEAD + 4.0, 32.0, INK) }
+    s.text(nice(n.name), left + 48.0, HEAD + 3.0, room - 52.0, 14.0, BOLD | MIDDLE, INK)
+    s.text(if n.rel.is_empty() { "le dossier de départ" } else { nice(n.rel) }, left + 48.0, HEAD + 23.0, room - 52.0, 10.5, MONO | MIDDLE, SOFT)
+    let top = HEAD + 56.0
+    let linked = n.links > 0
+    s.text(if linked { "${near.len()} ${if near.len() > 1 { "fichiers liés" } else { "fichier lié" }}" } else if n.folder { "autour de ce dossier" } else { "aucun lien ; son dossier" }, left + 6.0, top, room - 12.0, 11.0, 0, SOFT)
+    let y0 = top + 22.0
+    let texts = linked && a.peek.path == n.path && !a.peek.text.is_empty() && high > 330.0
+    let most = std.num.min(((high - 96.0) * (if texts { 0.42 } else { 1.0 }) / ROW).to_u64(), near.len())
+    if most > 0 {
+        s.rect(left, y0 + 1.0, room, most.to_f64() * ROW + 8.0, 9.0, 0x00000028)
+        s.rect(left, y0, room, most.to_f64() * ROW + 8.0, 9.0, PAPER)
+    }
+    for k in 0..most {
+        let m = g.nodes[near[k]]
+        let line = y0 + 4.0 + k.to_f64() * ROW
+        bloodfinder.kit.glyph(mut s, bloodfinder.kit.kind(m.name, m.folder), left + 10.0, line + 6.0, 14.0, INK)
+        let way = if !linked { "" } else if g.edges.contains(bloodfinder.graph.Edge { a: g.sel, b: near[k], link: true }) { "→ " } else { "← " }
+        s.text("$way${nice(if m.rel.is_empty() { m.name } else { m.rel })}", left + 32.0, line + 4.5, room - 42.0, 12.0, MIDDLE, INK)
+    }
+    if !texts { return }
+    let from = y0 + most.to_f64() * ROW + 18.0
+    bloodfinder.kit.screen(mut s, left, from, room, HEAD + high - from)
+    inside(mut s, a, left + 12.0, from + 11.0, room - 24.0, HEAD + high - from - 20.0, 9.5)
+}
+
+// What lies over the machine
+
+fn shade(mut s: bloodfinder.scene.Scene, w: f64, h: f64) { s.rect(0.0, 0.0, w, h, 0.0, 0x24231f8c) }
+
+fn asking(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, what: bloodfinder.app.Ask, w: f64, h: f64) {
+    let wide = std.num.min(w - 40.0, 540.0)
+    let x = (w - wide) / 2.0
+    let y = if what == .Filter { h - FOOT - 104.0 } else { h * 0.26 }
+    if what != .Filter { shade(mut s, w, h) }
+    let wrong = a.bad && !a.note.is_empty()
+    bloodfinder.kit.sheet(mut s, x, y, wide, 94.0)
+    let title = match what {
+        .Rename => "renommer",
+        .File => "nouveau fichier",
+        .Folder => "nouveau dossier",
+        .Filter => "filtrer ce dossier",
+        .Goto => "aller à un chemin, Tab complète",
+    }
+    bloodfinder.kit.led(mut s, x + 20.0, y + 18.0, 3.0, if wrong { bloodfinder.kit.RED } else { a.c.accent }, true)
+    s.text(if wrong { a.note.clone() } else { title }, x + 32.0, y + 10.0, wide - 48.0, 11.5, 0, if wrong { 0xb3261eff } else { SOFT })
+    bloodfinder.kit.screen(mut s, x + 10.0, y + 34.0, wide - 20.0, 50.0)
+    s.input(a.field, x + 26.0, y + 47.0, wide - 52.0, 17.0, GLOW)
+}
+
+fn palette(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, w: f64, h: f64) {
+    shade(mut s, w, h)
+    let wide = std.num.min(w - 40.0, 720.0)
+    let high = std.num.min(h - 90.0, 540.0)
+    let x = (w - wide) / 2.0
+    let y = 50.0
+    bloodfinder.kit.sheet(mut s, x, y, wide, high)
+    let with = a.over is .With
+    let find = a.over is .Finding
+    let inside = find && a.search.len() > 0 && a.search[0].inside
+    let title = if with { "ouvrir ${aimed(a)} avec" } else if !find { "actions" } else if inside { "chercher dans les textes" } else { "chercher un fichier" }
+    let more = if with && a.targets().len() > 0 { if a.whole { "Tab  ce qui est choisi" } else { "Tab  le dossier entier" } } else { "" }
+    bloodfinder.kit.led(mut s, x + 20.0, y + 18.0, 3.0, a.c.accent, true)
+    let keep = if !with || a.kind.is_empty() { "" } else if a.pick < a.matching().len() && a.matching()[a.pick].called(a.chosen()) { "⌘↩  oublier pour les .${nice(a.kind)}" } else { "⌘↩  toujours pour les .${nice(a.kind)}" }
+    let room = if keep.is_empty() { 0.0 } else { 178.0 }
+    s.text(title, x + 32.0, y + 10.0, wide - 190.0 - room, 11.5, MIDDLE, INK)
+    s.text(keep, x + wide - 150.0 - room, y + 10.5, room, 11.0, RIGHT, INK)
+    s.text(more, x + wide - 160.0, y + 10.5, 144.0, 11.0, RIGHT, SOFT)
+    bloodfinder.kit.screen(mut s, x + 10.0, y + 34.0, wide - 20.0, 50.0)
+    let hint = if with { "le nom d'une app" } else if !find { "que veux-tu faire ?" } else if inside { "du texte à trouver" } else { "un nom, un bout de chemin" }
+    if a.field.text.is_empty() { s.text(hint, x + 32.0, y + 47.0, wide - 220.0, 17.0, 0, 0x6e706cff) }
+    s.input(a.field, x + 26.0, y + 47.0, wide - 190.0, 17.0, GLOW)
+    let each = if inside { 42.0 } else if with { 34.0 } else { 28.0 }
+    let rows = ((high - 104.0) / each).to_u64()
+    let top = y + 94.0
+    let total = if with { a.matching().len() } else if !find { a.commands().len() } else if a.search.len() == 0 { 0 } else { a.search[0].hits.len() }
+    let busy = find && a.search.len() > 0 && a.search[0].busy()
+    let seen = if !find || a.search.len() == 0 { "" } else if inside { "${a.search[0].tried} lus" } else { "${a.search[0].paths.len()} fichiers" }
+    s.text(bloodfinder.kit.digits(total), x + wide - 150.0, y + 38.0, 126.0, 22.0, MONO | THIN | RIGHT, if busy { a.c.accent } else { GLOW })
+    s.text(seen, x + wide - 150.0, y + 66.0, 126.0, 9.0, MONO | RIGHT, DIM)
+    let from = first(a.pick, total, rows)
+    let ink = bloodfinder.kit.over(a.c.accent)
+    if total > 0 { s.rect(x + 10.0, top + (a.pick - from).to_f64() * each, wide - 20.0, each, 7.0, a.c.accent) }
+    let last = std.num.min(from + rows, total)
+    if with {
+        let list = a.matching()
+        for i in from..last {
+            let line = top + (i - from).to_f64() * each
+            let on = i == a.pick
+            s.icon(list[i].path, x + 20.0, line + 5.0, 24.0)
+            s.text(nice(list[i].name), x + 56.0, line + 8.0, wide - 250.0, 13.5, MIDDLE | (if on { BOLD } else { 0u32 }), if on { ink } else { INK })
+            if list[i].rank == 2 { continue }
+            s.text(if list[i].rank == 0 { "par défaut" } else { "conseillée" }, x + wide - 190.0, line + 9.5, 152.0, 11.0, RIGHT, if on { ink } else { SOFT })
+            s.dot(x + wide - 26.0, line + 17.0, 3.0, if on { ink } else if list[i].rank == 0 { bloodfinder.kit.GREEN } else { bloodfinder.kit.BLUE })
+        }
+    } else if !find {
+        let list = a.commands()
+        for i in from..last {
+            let line = top + (i - from).to_f64() * each
+            let on = i == a.pick
+            s.text(list[i].title, x + 24.0, line + 5.5, wide - 200.0, 13.0, if on { BOLD } else { 0 }, if on { ink } else { INK })
+            s.text(list[i].keys, x + wide - 170.0, line + 6.5, 146.0, 12.0, MONO | RIGHT | BOLD, if on { ink } else { SOFT })
+        }
+    } else {
+        for i in from..last {
+            let hit = a.search[0].hits[i]
+            let line = top + (i - from).to_f64() * each
+            let on = i == a.pick
+            let name = if inside { "${nice(hit.path)}:${hit.line}" } else { nice(hit.path) }
+            bloodfinder.kit.glyph(mut s, bloodfinder.kit.kind(hit.path, hit.folder), x + 22.0, line + 6.0, 16.0, if on { ink } else { INK })
+            s.text(name, x + 48.0, line + 5.5, wide - 72.0, 13.0, MIDDLE | (if on { BOLD } else { 0u32 }), if on { ink } else { INK })
+            if inside { s.text(hit.text, x + 48.0, line + 23.0, wide - 72.0, 11.0, MONO, if on { ink } else { SOFT }) }
+        }
+    }
+    if total > 0 || busy { return }
+    let none = if with { "Aucune app ne correspond." } else if !find { "Aucune action ne correspond." } else if a.field.text.is_empty() { "" } else if inside && a.search.len() > 0 && a.search[0].query.len() < 2 { "Écris au moins deux lettres." } else { "Rien trouvé." }
+    s.text(none, x + 24.0, top + 8.0, wide - 48.0, 13.0, 0, SOFT)
+}
+
+/// What "open with" would open, in a few words.
+fn aimed(a: bloodfinder.app.App) -> str {
+    let aims = a.aims()
+    if a.whole || a.targets().len() == 0 { "le dossier « ${nice(bloodfinder.names.leaf(aims[0]))} »" } else if aims.len() == 1 { "« ${nice(bloodfinder.names.leaf(aims[0]))} »" } else { "${aims.len()} éléments" }
+}
+
+fn help(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, w: f64, h: f64) {
+    let high = h - HEAD - FOOT
+    s.rect(EDGE, HEAD + 1.0, w - EDGE * 2.0, high, 9.0, 0x00000028)
+    s.rect(EDGE, HEAD, w - EDGE * 2.0, high, 9.0, PAPER)
+    s.clip(EDGE, HEAD, w - EDGE * 2.0, high)
+    let columns = std.num.clamp((w / 330.0).to_u64(), 1, 4)
+    let wide = (w - 56.0) / columns.to_f64()
+    let tall: Vec<f64> = Vec.filled(columns, HEAD + 14.0 - a.scroll)
+    let group = ""
+    let col: u64 = 0
+    for k in bloodfinder.config.actions() {
+        let lines: Vec<(str, str)> = []
+        for b in a.c.binds {
+            if b.action != k.name { continue }
+            let arg = match b.arg { "name" => "nom", "size" => "taille", "date" => "date", "kind" => "type", _ => b.arg.clone() }
+            let text = if arg.is_empty() { k.text.replace("…", "") } else { "${k.text.replace("…", "")} $arg" }
+            let key = bloodfinder.config.shown_all(b.keys)
+            // One other way to press it is enough here.
+            if lines.len() > 0 && lines[lines.len() - 1].1 == text { if !lines[lines.len() - 1].0.contains("  ") { lines[lines.len() - 1].0 = "${lines[lines.len() - 1].0}  $key" } } else { lines.push((key, text)) }
+        }
+        if lines.len() == 0 { continue }
+        if k.group != group {
+            group = k.group.clone()
+            for i in 0..columns { if tall[i] < tall[col] { col = i } }
+            bloodfinder.kit.led(mut s, 28.0 + col.to_f64() * wide + 4.0, tall[col] + 16.0, 3.0, a.c.accent, true)
+            s.text(group, 28.0 + col.to_f64() * wide + 14.0, tall[col] + 7.0, wide - 30.0, 13.0, BOLD, INK)
+            tall[col] += 34.0
+        }
+        let x = 28.0 + col.to_f64() * wide
+        for (key, text) in lines {
+            let used = bloodfinder.kit.caps(mut s, x, tall[col], 18.0, key.replace("  ", " / ").split(" / ")[0].clone())
+            let two = key.replace("  ", " / ").split(" / ")
+            if two.len() > 1 { let _ = bloodfinder.kit.caps(mut s, x + used + 5.0, tall[col], 18.0, two[1]) }
+            s.text(text, x + 122.0, tall[col] + 1.0, wide - 134.0, 12.0, 0, SOFT)
+            tall[col] += 24.0
+        }
+    }
+    s.unclip()
+}
+
+fn keys(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, w: f64, h: f64) {
+    let list: Vec<(str, str)> = []
+    for b in a.c.binds {
+        if b.keys.len() <= a.pressed.len() || !bloodfinder.config.starts(b.keys, a.pressed) { continue }
+        for k in bloodfinder.config.actions() {
+            if k.name != b.action { continue }
+            list.push((bloodfinder.config.shown(b.keys[a.pressed.len()]), "${k.text.replace("…", "")} ${match b.arg { "name" => "nom", "size" => "taille", "kind" => "type", _ => b.arg.clone() }}"))
+        }
+    }
+    let high = 24.0 + list.len().to_f64() * 30.0
+    let x = w - 330.0
+    let y = h - FOOT - high - 8.0
+    bloodfinder.kit.sheet(mut s, x, y, 316.0, high)
+    for i in 0..list.len() {
+        let line = y + 13.0 + i.to_f64() * 30.0
+        let _ = bloodfinder.kit.caps(mut s, x + 16.0, line, 23.0, list[i].0)
+        s.text(list[i].1, x + 62.0, line + 3.0, 238.0, 13.0, MIDDLE, INK)
+    }
+}
+
+fn proposal(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, w: f64, h: f64) {
+    if a.proposals.len() == 0 { return }
+    shade(mut s, w, h)
+    let p = a.proposals[0]
+    let wide = std.num.min(w - 40.0, 860.0)
+    let each = 46.0
+    let rows = std.num.max(std.num.min(((h - 210.0) / each).to_u64(), p.steps.len()), 1)
+    let high = 142.0 + rows.to_f64() * each
+    let x = (w - wide) / 2.0
+    let y = std.num.max((h - high) / 2.0, 20.0)
+    bloodfinder.kit.sheet(mut s, x, y, wide, high)
+    let n: u64 = 0
+    for t in p.ticks { if t { n += 1 } }
+    bloodfinder.kit.screen(mut s, x + 10.0, y + 10.0, wide - 20.0, 62.0)
+    bloodfinder.kit.led(mut s, x + 28.0, y + 28.0, 3.0, YELLOW, true)
+    s.text("l'agent propose", x + 40.0, y + 21.0, wide - 240.0, 10.5, MONO, DIM)
+    s.text(p.title, x + 24.0, y + 40.0, wide - 200.0, 16.0, BOLD | MIDDLE, GLOW)
+    s.text(bloodfinder.kit.digits(n), x + wide - 150.0, y + 17.0, 126.0, 28.0, MONO | THIN | RIGHT, GLOW)
+    s.text("sur ${bloodfinder.kit.digits(p.steps.len())}", x + wide - 150.0, y + 52.0, 126.0, 9.5, MONO | RIGHT, DIM)
+    let from = first(a.pick, p.steps.len(), rows)
+    for i in from..std.num.min(from + rows, p.steps.len()) {
+        let top = y + 80.0 + (i - from).to_f64() * each
+        if i == a.pick { s.rect(x + 10.0, top, wide - 20.0, each - 2.0, 8.0, PAPER) }
+        let (verb, one, two) = p.steps[i].text(a.home)
+        let on = p.ticks[i]
+        // A switch, on or off.
+        s.rect(x + 22.0, top + 13.0, 30.0, 17.0, 8.5, if on { a.c.accent } else { 0x00000030 })
+        s.dot(x + (if on { 43.5 } else { 30.5 }), top + 21.5, 6.5, PAPER)
+        let color = if on { INK } else { FAINT }
+        s.text(verb, x + 66.0, top + 13.0, 140.0, 12.5, BOLD, color)
+        if two.is_empty() { s.text(one, x + 208.0, top + 14.0, wide - 230.0, 11.5, MONO | MIDDLE, color) } else {
+            s.text(one, x + 208.0, top + 5.0, wide - 230.0, 11.5, MONO | MIDDLE, if on { SOFT } else { FAINT })
+            s.text("→ $two", x + 208.0, top + 23.0, wide - 230.0, 11.5, MONO | MIDDLE, color)
+        }
+    }
+    let at = x + 22.0
+    let line = y + high - 40.0
+    let undo = a.c.keys("undo")
+    for (key, text) in [("↩", "accepter"), ("Espace", "décocher"), ("Esc", "refuser"), ("Tab", "plus tard"), (undo, "annule après")] {
+        if key.is_empty() { continue }
+        at += bloodfinder.kit.caps(mut s, at, line, 21.0, key) + 5.0
+        s.text(text, at, line + 3.0, 100.0, 11.5, 0, SOFT)
+        at += bloodfinder.kit.count(text) * 6.0 + 20.0
+    }
+}
+
+fn card(mut s: bloodfinder.scene.Scene, a: bloodfinder.app.App, n: u64, w: f64, h: f64) {
+    shade(mut s, w, h)
+    let all = bloodfinder.tour.cards(a.c)
+    let c = all[std.num.min(n, all.len() - 1)]
+    let wide = std.num.min(w - 40.0, 560.0)
+    let high = 254.0 + c.keys.len().to_f64() * 31.0
+    let x = (w - wide) / 2.0
+    let y = std.num.max((h - high) / 2.0, 4.0)
+    bloodfinder.kit.sheet(mut s, x, y, wide, high)
+    bloodfinder.kit.screen(mut s, x + 10.0, y + 10.0, wide - 20.0, 116.0)
+    bloodfinder.kit.grid(mut s, x + 10.0, y + 10.0, wide - 20.0, 116.0, 23.2)
+    s.text("${n + 1}", x + wide - 110.0, y + 12.0, 80.0, 88.0, THIN | RIGHT, a.c.accent)
+    s.text(c.title, x + 28.0, y + 86.0, wide - 150.0, 21.0, BOLD, GLOW)
+    s.block(c.text, x + 28.0, y + 142.0, wide - 56.0, 60.0, 13.5, 0, INK)
+    for i in 0..c.keys.len() {
+        let top = y + 204.0 + i.to_f64() * 31.0
+        let _ = bloodfinder.kit.caps(mut s, x + 28.0, top, 23.0, c.keys[i].0)
+        s.text(c.keys[i].1, x + 150.0, top + 3.0, wide - 178.0, 13.0, 0, INK)
+    }
+    for i in 0..all.len() { bloodfinder.kit.led(mut s, x + 32.0 + i.to_f64() * 13.0, y + high - 22.0, 3.0, a.c.accent, i <= n) }
+    s.text(if n + 1 < all.len() { "↩ suite    Esc passer" } else { "↩ commencer" }, x + wide - 228.0, y + high - 30.0, 200.0, 11.0, RIGHT, SOFT)
+}
+
+pub fn click(mut a: bloodfinder.app.App, x: f64, y: f64, times: i64, w: f64, h: f64) needs { bloodfinder.app.World } {
+    if !(a.over is .Nothing) || a.big { return }
+    a.note = ""
+    // The keys at the bottom can be clicked too.
+    if y > h - FOOT {
+        for p in pads(a, w) { if x >= p.x && x < p.x + p.w && y > h - FOOT + 10.0 && y < h - FOOT + 13.0 + PAD { return a.act(p.action, "", 1) } }
+        return
+    }
+    if a.mapped() {
+        let side = if w < 700.0 { 0.0 } else { SIDE }
+        let g = a.atlas[0].graph.hit(x - (w - side) / 2.0, y - HEAD - (h - HEAD - FOOT) / 2.0)
+        if g is .Some(i) { a.atlas[0].graph.sel = i }
+        if g is .Some(_) && times == 2 { a.act("open", "", 1) }
+        return
+    }
+    let p = plan(w, h)
+    if y < p.top + 5.0 || x > p.left + p.middle { return }
+    let row = ((y - p.top - 5.0) / ROW).to_u64()
+    if x < p.left {
+        if p.left <= EDGE { return }
+        let i = first(a.up.at, a.up.shown.len(), p.rows) + row
+        if row < p.rows && i < a.up.shown.len() { a.visit(bloodfinder.names.join(a.up.dir, a.up.all[a.up.shown[i]].name)) }
+        return
+    }
+    let t = a.tab
+    let i = first(a.tabs[t].at, a.tabs[t].shown.len(), p.rows) + row
+    if row >= p.rows || i >= a.tabs[t].shown.len() { return }
+    a.tabs[t].at = i
+    if times == 2 { a.act("open", "", 1) }
+}
+
+/// Fits the graph to the window when it should show whole.
+pub fn fit(mut a: bloodfinder.app.App, w: f64, h: f64) {
+    if a.mapped() && a.atlas[0].graph.fits { a.atlas[0].graph.fit(if w < 700.0 { w } else { w - SIDE }, h - HEAD - FOOT) }
+}

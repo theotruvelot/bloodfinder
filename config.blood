@@ -1,0 +1,335 @@
+/// Reads the settings file: `name = value` and `bind = KEYS, action, argument`. A bad line is reported
+/// and skipped.
+namespace bloodfinder.config
+
+pub const SHIFT: u32 = 1
+pub const CTRL: u32 = 2
+pub const ALT: u32 = 4
+pub const CMD: u32 = 8
+
+/// Something a key can do.
+pub struct Action {
+    name: str
+    group: str
+    text: str
+    /// Whether it means nothing without an argument.
+    needs: bool = false
+}
+
+@derive(Eq, Show)
+pub struct Bind {
+    /// The keys to press one after the other, each as `Cmd+Shift+n`.
+    keys: Vec<str>
+    action: str
+    arg: str
+}
+
+pub struct Config {
+    accent: u32 = 0xff5a1fff
+    hidden: bool = false
+    folders_first: bool = true
+    sort: str = "name"
+    ignore: Vec<str> = []
+    editor: str = ""
+    terminal: str = "Terminal"
+    mcp: bool = true
+    mcp_root: str = "~"
+    binds: Vec<Bind> = []
+    /// The app that opens each kind of file, by extension: a path or a name.
+    apps: Map<str, str> = Map.new()
+    errors: Vec<str> = []
+}
+
+pub struct Bad { why: str }
+
+priv fn a(name: str, group: str, text: str) -> Action { Action { name: name.clone(), group: group.clone(), text: text.clone() } }
+
+pub fn actions() -> Vec<Action> {
+    let go = "Se déplacer"
+    let pick = "Sélectionner"
+    let files = "Fichiers"
+    let look = "Chercher"
+    let view = "Affichage"
+    let map = "Graphe"
+    let tabs = "Onglets"
+    let out = "Ouvrir ailleurs"
+    let app = "bloodfinder"
+    [
+        a("up", go, "Monter"), a("down", go, "Descendre"), a("left", go, "Dossier parent"), a("right", go, "Entrer dans le dossier"),
+        a("open", go, "Ouvrir"), a("parent", go, "Dossier parent"), a("top", go, "Tout en haut"), a("bottom", go, "Tout en bas"),
+        a("page_up", go, "Une page plus haut"), a("page_down", go, "Une page plus bas"),
+        a("back", go, "Dossier précédent"), a("forward", go, "Dossier suivant"),
+        Action { needs: true, ..a("go", go, "Aller à") }, a("goto", go, "Aller à un chemin…"),
+        a("mark", pick, "Marquer"), a("mark_all", pick, "Tout marquer"), a("invert", pick, "Inverser les marques"), a("clear", pick, "Ne rien marquer"),
+        a("extend_up", pick, "Étendre vers le haut"), a("extend_down", pick, "Étendre vers le bas"),
+        a("copy", files, "Copier"), a("cut", files, "Couper"), a("paste", files, "Coller ici"), a("duplicate", files, "Dupliquer"),
+        a("trash", files, "Mettre à la corbeille"), a("rename", files, "Renommer…"), a("new", files, "Nouveau fichier…"), a("new_folder", files, "Nouveau dossier…"),
+        a("undo", files, "Annuler"), a("redo", files, "Refaire"),
+        a("filter", look, "Filtrer ce dossier"), a("find", look, "Chercher un fichier"), a("grep", look, "Chercher dans les textes"), a("commands", look, "Toutes les actions"),
+        a("preview", view, "Aperçu en grand"), a("hidden", view, "Fichiers cachés"), Action { needs: true, ..a("sort", view, "Trier par") }, a("refresh", view, "Relire le dossier"),
+        a("graph", map, "Graphe ou liste"), a("neighbor", map, "Fichier lié suivant"), a("neighbor_back", map, "Fichier lié précédent"), a("graph_tree", map, "Traits des dossiers"),
+        a("zoom_in", map, "Zoomer"), a("zoom_out", map, "Dézoomer"), a("zoom_fit", map, "Tout voir"),
+        a("tab_new", tabs, "Nouvel onglet"), a("tab_close", tabs, "Fermer l'onglet"), a("tab_next", tabs, "Onglet suivant"), a("tab_prev", tabs, "Onglet précédent"),
+        Action { needs: true, ..a("tab", tabs, "Onglet") },
+        a("open_with", out, "Ouvrir avec…"), a("edit", out, "Dans l'éditeur"), a("terminal", out, "Terminal ici"), a("reveal", out, "Montrer dans le Finder"), a("copy_path", out, "Copier le chemin"),
+        Action { needs: true, ..a("exec", out, "Lancer") },
+        a("agent", app, "Voir ce que l'agent propose"), a("help", app, "Tous les raccourcis"), a("tutorial", app, "Revoir le tutoriel"),
+        a("settings", app, "Ouvrir les réglages"), a("reload", app, "Recharger les réglages"), a("hide", app, "Masquer"), a("minimize", app, "Réduire dans le Dock"), a("quit", app, "Quitter"),
+    ]
+}
+
+pub fn parse(text: str) -> Config {
+    let c = Config {}
+    let known = actions()
+    let row: u64 = 0
+    for raw in text.lines() {
+        row += 1
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let eq = line.find("=") catch { NotFound { .. } => line.len() }
+        if eq == line.len() {
+            c.errors.push("ligne $row : il faut « nom = valeur »")
+            continue
+        }
+        let name = line[0..eq].trim()
+        let value = line[eq + 1..line.len()].trim()
+        try { set(mut c, known, name, value)? } catch { Bad { why } => c.errors.push("ligne $row : $why") }
+    }
+    // A key that starts a longer bind can never fire by itself.
+    for i in 0..c.binds.len() {
+        for j in 0..c.binds.len() {
+            let x = c.binds[i].keys
+            let y = c.binds[j].keys
+            if x.len() < y.len() && starts(y, x) { c.errors.push("« ${std.text.join(x, " ")} » cache « ${std.text.join(y, " ")} »") }
+        }
+    }
+    c
+}
+
+pub fn starts(long: [str], short: [str]) -> bool {
+    if short.len() > long.len() { return false }
+    for i in 0..short.len() { if long[i] != short[i] { return false } }
+    true
+}
+
+priv fn set(mut c: Config, known: [Action], name: str, value: str) fails { Bad } {
+    match name {
+        "accent" => c.accent = color(value)?,
+        "hidden" => c.hidden = flag(value)?,
+        "folders_first" => c.folders_first = flag(value)?,
+        "sort" => {
+            if !SORTS.contains(" $value ") { fail Bad { why: "`sort` vaut name, size, date ou kind" } }
+            c.sort = value.clone()
+        },
+        "ignore" => c.ignore = value.split_whitespace(),
+        "editor" => c.editor = value.clone(),
+        "terminal" => c.terminal = value.clone(),
+        "mcp" => c.mcp = flag(value)?,
+        "mcp_root" => c.mcp_root = value.clone(),
+        "app" => {
+            let f = value.splitn(",", 2)
+            if f.len() < 2 || extension(f[0]).is_empty() || f[1].trim().is_empty() { fail Bad { why: "une app par défaut s'écrit « extension, app »" } }
+            c.apps.insert(extension(f[0]), f[1].trim().clone())
+        },
+        "bind" => {
+            let b = bind(known, value)?
+            // The last one wins, so that a line added below the others replaces theirs.
+            c.binds.retain { o => o.keys != b.keys }
+            if b.action != "none" { c.binds.push(b) }
+        },
+        _ => fail Bad { why: "réglage inconnu « $name »" },
+    }
+}
+
+priv fn extension(s: str) -> str {
+    let t = s.trim().lower()
+    if t.starts_with(".") { t[1..t.len()].clone() } else { t }
+}
+
+/// The settings `text` with `app` as the one for `ext`, or with none if it's empty. The rest stays as it is.
+/// Fails when the settings can't say it.
+pub fn with_app(text: str, ext: str, app: str) -> str fails { Bad } {
+    let out: Vec<str> = []
+    let line = "app = $ext, $app"
+    let done = app.is_empty()
+    for raw in text.split("\n") {
+        let one = parse(raw)
+        if one.apps.len() == 0 || !one.apps.contains(ext) {
+            out.push(raw.clone())
+            continue
+        }
+        if done { continue }
+        out.push(line.clone())
+        done = true
+    }
+    if !done {
+        // Before the empty end that follows the last line break.
+        let tail = out.len() > 0 && out[out.len() - 1].is_empty()
+        if tail { let _ = out.try_pop() }
+        out.push(line)
+        if tail { out.push("") }
+    }
+    let new = std.text.join(out, "\n")
+    let was = parse(text)
+    let now = parse(new)
+    if (now.apps.lookup(ext) ?? "") != app || now.binds != was.binds || now.errors.len() != was.errors.len() {
+        fail Bad { why: "les réglages ne savent pas écrire « .$ext »" }
+    }
+    new
+}
+
+pub const SORTS: str = " name size date kind "
+
+priv fn flag(s: str) -> bool fails { Bad } {
+    match s {
+        "true" | "yes" | "on" | "1" => true,
+        "false" | "no" | "off" | "0" => false,
+        _ => fail Bad { why: "« $s » n'est ni true ni false" },
+    }
+}
+
+/// `ff5a1f` as 0xRRGGBBAA.
+priv fn color(s: str) -> u32 fails { Bad } {
+    let from: u64 = if s.starts_with("#") { 1 } else { 0 }
+    if s.len() != from + 6 { fail Bad { why: "« $s » n'est pas une couleur comme ff5a1f" } }
+    let n: u32 = 0
+    for i in from..s.len() {
+        let b = s.byte(i)
+        let d = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else if b >= 'A' && b <= 'F' { b - 'A' + 10 } else {
+            fail Bad { why: "« $s » n'est pas une couleur comme ff5a1f" }
+        }
+        n = n * 16 + d.to_u32()
+    }
+    n << 8 | 0xff
+}
+
+/// `g h, go, ~/Downloads`. Only the first two commas split, so an argument may hold some.
+priv fn bind(known: [Action], value: str) -> Bind fails { Bad } {
+    let f = value.splitn(",", 3)
+    if f.len() < 2 { fail Bad { why: "un raccourci s'écrit « touches, action, argument »" } }
+    let keys: Vec<str> = []
+    for k in f[0].split_whitespace() { keys.push(key(k)?) }
+    if keys.len() == 0 { fail Bad { why: "le raccourci n'a pas de touche" } }
+    let act = f[1].trim()
+    let arg = if f.len() > 2 { f[2].trim() } else { "" }
+    if act == "none" { return Bind { keys, action: act, arg } }
+    for k in known {
+        if k.name != act { continue }
+        if k.needs && arg.is_empty() { fail Bad { why: "« $act » a besoin d'un argument" } }
+        if act == "sort" && !SORTS.contains(" $arg ") { fail Bad { why: "`sort` vaut name, size, date ou kind" } }
+        return Bind { keys, action: act, arg }
+    }
+    fail Bad { why: "action inconnue « $act »" }
+}
+
+/// `cmd+shift+N` as the app names it.
+priv fn key(s: str) -> str fails { Bad } {
+    let mods: u32 = 0
+    let parts: Vec<str> = if s == "+" { "plus".split("+") } else { s.split("+") }
+    for i in 0..parts.len() - 1 {
+        mods = mods | match parts[i].lower() {
+            "cmd" | "command" => CMD,
+            "ctrl" | "control" => CTRL,
+            "alt" | "option" | "opt" => ALT,
+            "shift" | "maj" => SHIFT,
+            _ => fail Bad { why: "touche inconnue « $s »" },
+        }
+    }
+    let k = parts[parts.len() - 1].clone()
+    let named: Vec<str> = [
+        "left", "right", "up", "down", "return", "esc", "tab", "space", "backspace", "delete", "home", "end", "pageup", "pagedown",
+        "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12",
+    ]
+    let k = match k.lower() {
+        "comma" => ",",
+        "plus" => "+",
+        "enter" | "entrée" => "return",
+        "escape" => "esc",
+        "espace" => "space",
+        _ => if named.contains(k.lower()) { k.lower() } else { k },
+    }
+    if k.is_empty() || !named.contains(k) && count(k) != 1 { fail Bad { why: "touche inconnue « $s »" } }
+    chord(mods, k)
+}
+
+/// The one name of a key with its modifiers. A character already says whether Shift or Option made
+/// it, so `?` is `?` on every keyboard; only letters with Cmd or Ctrl keep Shift apart.
+pub fn chord(mods: u32, key: str) -> str {
+    let mods = mods
+    let key = key.clone()
+    if count(key) == 1 {
+        if mods & (CMD | CTRL) == 0 { return key }
+        if key.lower() == key.upper() { mods = mods & ~SHIFT } else {
+            if key != key.lower() { mods = mods | SHIFT }
+            key = key.lower()
+        }
+    }
+    let out = ""
+    if mods & CMD != 0 { out.push("Cmd+") }
+    if mods & CTRL != 0 { out.push("Ctrl+") }
+    if mods & ALT != 0 { out.push("Alt+") }
+    if mods & SHIFT != 0 { out.push("Shift+") }
+    out.push(key)
+    out
+}
+
+priv fn count(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+/// A key as people read it on a Mac: `⇧⌘N`.
+pub fn shown(chord: str) -> str {
+    let rest = chord.clone()
+    let out = ""
+    for (name, sign) in [("Ctrl+", "⌃"), ("Alt+", "⌥"), ("Shift+", "⇧"), ("Cmd+", "⌘")] {
+        if rest.len() > name.len() && rest.contains(name) {
+            out.push(sign)
+            rest = rest.replace(name, "")
+        }
+    }
+    let modded = !out.is_empty()
+    out.push(match rest {
+        "left" => "←",
+        "right" => "→",
+        "up" => "↑",
+        "down" => "↓",
+        "return" => "↩",
+        "esc" => "Esc",
+        "tab" => "Tab",
+        "space" => "Espace",
+        "backspace" => "⌫",
+        "delete" => "⌦",
+        "home" => "Début",
+        "end" => "Fin",
+        "pageup" => "Page ↑",
+        "pagedown" => "Page ↓",
+        _ => if modded || rest.len() > 1 && rest.byte(0) == 'f' { rest.upper() } else { rest },
+    })
+    out
+}
+
+pub fn shown_all(keys: [str]) -> str {
+    let out: Vec<str> = []
+    for k in keys { out.push(shown(k)) }
+    std.text.join(out, " ")
+}
+
+/// The first keys bound to an action, for hints.
+pub fn Config.keys(c: Config, action: str) -> str {
+    for b in c.binds { if b.action == action { return shown_all(b.keys) } }
+    ""
+}
+
+/// What the keys pressed so far mean.
+pub enum Match { Nothing, More, Act { action: str, arg: str } }
+
+pub fn Config.find(c: Config, pressed: [str]) -> Match {
+    let more = false
+    for b in c.binds {
+        if b.keys.len() == pressed.len() && starts(b.keys, pressed) { return .Act { action: b.action.clone(), arg: b.arg.clone() } }
+        if b.keys.len() > pressed.len() && starts(b.keys, pressed) { more = true }
+    }
+    if more { .More } else { .Nothing }
+}

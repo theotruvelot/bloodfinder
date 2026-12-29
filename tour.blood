@@ -1,0 +1,18 @@
+/// The cards of the first launch. They never ask anyone to touch a file.
+namespace bloodfinder.tour
+
+pub struct Card { title: str, text: str, keys: Vec<(str, str)> }
+
+priv fn k(c: bloodfinder.config.Config, action: str, what: str) -> (str, str) { (c.keys(action), what.clone()) }
+
+/// With the keys that the user's settings give.
+pub fn cards(c: bloodfinder.config.Config) -> Vec<Card> {
+    [
+        Card { title: "Bienvenue dans bloodfinder", text: "Tes fichiers, sans la souris. Rien n'est jamais écrasé ni effacé pour de bon : tout s'annule.", keys: [("↩", "carte suivante"), ("Esc", "commencer tout de suite")] },
+        Card { title: "Se déplacer", text: "La colonne du milieu est ton dossier. À gauche, celui qui le contient ; à droite, ce qu'il y a sous le curseur.", keys: [("↓  ↑", "bouger le curseur"), ("→  ←", "entrer, ressortir"), k(c, "open", "ouvrir un fichier"), k(c, "open_with", "choisir l'app, même pour un dossier"), k(c, "preview", "le voir en grand")] },
+        Card { title: "Changer des fichiers", text: "Une commande porte sur ce qui est marqué, sinon sur ce qui est sous le curseur.", keys: [k(c, "mark", "marquer"), k(c, "copy", "copier"), k(c, "paste", "coller"), k(c, "rename", "renommer"), k(c, "trash", "mettre à la corbeille"), k(c, "undo", "annuler")] },
+        Card { title: "Chercher", text: "Quelques lettres suffisent, dans le désordre s'il le faut. Tout part du dossier où tu es.", keys: [k(c, "find", "un fichier"), k(c, "grep", "dans les textes"), k(c, "filter", "dans ce dossier"), k(c, "commands", "une action")] },
+        Card { title: "Le graphe", text: "Un point par fichier, un trait clair entre ceux qui se citent : imports, liens Markdown, [[notes]].", keys: [k(c, "graph", "ouvrir, refermer"), ("←↓↑→", "aller au point voisin"), k(c, "neighbor", "suivre un lien")] },
+        Card { title: "L'agent", text: "Branché en MCP, Claude lit tes dossiers et propose des changements. Rien ne bouge tant que tu n'as pas dit oui ici.", keys: [k(c, "agent", "voir sa proposition"), k(c, "help", "tous les raccourcis")] },
+    ]
+}

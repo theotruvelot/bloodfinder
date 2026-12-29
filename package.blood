@@ -1,0 +1,50 @@
+/// A keyboard-driven file manager for macOS, all in Blood: no C, Objective-C or Swift. Each name under
+/// `symbols` is a macOS function, class or method that `mac.blood` calls.
+Package {
+    name: "bloodfinder"
+    entry: "bloodfinder.main"
+    toolchain: "0.0.25"
+    caps: [.Fs, .Env, .Stdio, .Net, .Process, .Scheduler]
+    test_caps: [.Fs, .Env, .Stdio, .Net, .Process, .Scheduler]
+    deps: [
+        Dep { name: "mcp", source: .Blood }
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] }
+        Dep { name: "objc", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "CALayer", "CATransaction", "CFDataGetBytePtr", "CFRelease", "CGBitmapContextCreate", "CGBitmapContextCreateImage",
+            "CGColorCreateGenericGray", "CGColorSpaceCreateWithName", "CGContextAddLineToPoint", "CGContextAddPath", "CGContextClipToRect",
+            "CGContextFillEllipseInRect", "CGContextFillPath", "CGContextFillRect", "CGContextMoveToPoint", "CGContextRestoreGState",
+            "CGContextSaveGState", "CGContextScaleCTM", "CGContextSetLineWidth", "CGContextSetRGBFillColor", "CGContextSetRGBStrokeColor",
+            "CGContextStrokePath", "CGContextTranslateCTM", "CGImageGetHeight", "CGImageGetWidth", "CGImageSourceCreateThumbnailAtIndex",
+            "CGImageSourceCreateWithURL", "CGPathCreateWithRoundedRect", "LMGetKbdType", "NSAppearance", "NSApplication", "NSBitmapImageRep",
+            "NSColor", "NSDate", "NSEvent", "NSFileManager", "NSFont", "NSGraphicsContext", "NSImage", "NSMenu", "NSMenuItem", "NSMutableArray",
+            "NSMutableDictionary", "NSMutableParagraphStyle", "NSNumber", "NSObject", "NSPasteboard", "NSString", "NSTask", "NSTimeZone", "NSURL",
+            "NSWindow", "NSWorkspace", "NSWorkspaceOpenConfiguration", "TISCopyCurrentKeyboardLayoutInputSource", "TISGetInputSourceProperty",
+            "UCKeyTranslate", "URLForApplicationToOpenURL:", "URLWithString:", "URLsForApplicationsToOpenURL:", "UTF8String",
+            "activateFileViewerSelectingURLs:", "activateIgnoringOtherApps:", "addItem:", "addObject:", "alloc", "appearanceNamed:", "array",
+            "autorelease", "backingScaleFactor", "begin", "bf_should_quit", "center", "class_addMethod", "clearContents", "clickCount",
+            "colorWithSRGBRed:green:blue:alpha:", "commit", "configuration", "contentView", "copyfile", "count", "data1",
+            "dateWithTimeIntervalSince1970:", "dateWithTimeIntervalSinceNow:", "defaultManager", "dictionary", "displayNameAtPath:",
+            "drawAtPoint:withAttributes:", "drawInRect:fromRect:operation:fraction:respectFlipped:hints:",
+            "drawWithRect:options:attributes:context:", "filePathURL", "fileURLWithPath:", "finishLaunching", "frame", "fullPathForApplication:",
+            "generalPasteboard", "graphicsContextWithCGContext:flipped:", "hasPreciseScrollingDeltas", "hide:", "iconForFile:",
+            "initWithBytes:length:encoding:", "initWithCGImage:", "initWithCGImage:size:", "initWithContentRect:styleMask:backing:defer:",
+            "initWithTitle:action:keyEquivalent:", "isHidden", "isMiniaturized", "isVisible", "keyCode", "launchedTaskWithLaunchPath:arguments:",
+            "localTimeZone", "localizedDescription", "locationInWindow", "makeKeyAndOrderFront:", "miniaturize:", "modifierFlags",
+            "monospacedSystemFontOfSize:weight:", "new", "nextEventMatchingMask:untilDate:inMode:dequeue:", "numberWithBool:", "numberWithDouble:",
+            "objc_allocateClassPair", "objc_autoreleasePoolPop", "objc_autoreleasePoolPush", "objc_registerClassPair", "objc_release", "objc_retain",
+            "objectAtIndex:", "occlusionState", "openURL:", "openURLs:withApplicationAtURL:configuration:completionHandler:", "orderOut:",
+            "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:", "pasteboardItems", "path",
+            "postEvent:atStart:", "renamex_np", "representationUsingType:properties:", "scrollingDeltaY", "secondsFromGMTForDate:",
+            "sel_registerName", "sendEvent:", "setActivationPolicy:", "setAlignment:", "setAppearance:", "setBackgroundColor:", "setContentMinSize:",
+            "setContents:", "setContentsGravity:", "setContentsScale:", "setCurrentContext:", "setDelegate:", "setDisableActions:",
+            "setFrameAutosaveName:", "setLayer:", "setLineBreakMode:", "setMainMenu:", "setObject:forKey:", "setReleasedWhenClosed:",
+            "setString:forType:", "setSubmenu:", "setTitle:", "setTitleVisibility:", "setTitlebarAppearsTransparent:", "setWantsLayer:",
+            "setiopolicy_np", "sharedApplication", "sharedWorkspace", "size", "sizeWithAttributes:", "stringForType:", "systemFontOfSize:weight:",
+            "trashItemAtURL:resultingItemURL:error:", "type", "writeObjects:", "writeToFile:atomically:",
+        ]
+        macos: Link { frameworks: ["AppKit", "QuartzCore", "CoreGraphics", "ImageIO", "Carbon"] }
+    }
+}

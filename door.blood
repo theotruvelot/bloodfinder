@@ -1,0 +1,111 @@
+/// How `bloodfinder mcp` talks to the app that runs: a socket that only this user can open. One line
+/// of JSON goes in, one comes out.
+namespace bloodfinder.door
+
+pub enum Call {
+    Asked { id: u64, text: str }
+    /// The other side left before the answer.
+    Gone { id: u64 }
+}
+
+pub const PORTERS: u64 = 4
+const MOST: u64 = 1024 * 1024
+
+pub struct Door {
+    calls: std.sync.Channel<Call>
+    /// One line of answers for each porter: request `n` belongs to porter `n % PORTERS`.
+    replies: Vec<std.sync.Channel<(u64, str)>>
+    /// Whether the socket is this app's own, and not that of another one that runs.
+    mine: std.sync.Atomic<bool>
+}
+
+pub fn door() -> Door {
+    let replies: Vec<std.sync.Channel<(u64, str)>> = []
+    for _ in 0..PORTERS { replies.push(std.sync.Channel.new(0)) }
+    Door { calls: std.sync.Channel.new(0), replies, mine: std.sync.Atomic.new(false) }
+}
+
+/// Once no thread uses it.
+pub fn Door.free(move d: Door) {
+    let Door { calls, replies, mine: _ } = move d
+    std.sync.Channel.release(move calls)
+    replies.drain_with(|move r| { std.sync.Channel.release(move r) })
+}
+
+pub fn Door.reply(d: Door, id: u64, text: str) { let _ = d.replies[id % PORTERS].try_send((id, text.clone())) }
+
+/// Opens the door, unless another bloodfinder already answers there.
+pub fn listen(path: str) -> Option<std.os.Fd> needs { std.sys.Unix, std.sys.Net, std.sys.Fs } {
+    if answers(path) { return .None }
+    // Left there by an app that ended badly.
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
+    try { Option.Some(std.sys.Unix.listen_with_mode(path, 8, 0o600)?) } catch { std.sys.IoError { .. } => .None }
+}
+
+fn answers(path: str) -> bool needs { std.sys.Unix, std.sys.Net } {
+    let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { .. } => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+/// Lets agents in one after the other, until the app ends.
+pub fn porter(d: Door, listener: std.os.Fd, n: u64) needs { std.sys.Unix, std.sys.Net, bloodfinder.disk.Wake } {
+    // 0 means that no agent asked, so ids begin at the next round.
+    let id = n + PORTERS
+    while true {
+        let fd = std.sys.Unix.accept(listener) catch { std.sys.IoError { .. } => return }
+        serve(d, fd, id) catch { std.sys.IoError { .. } => {} }
+        std.sys.Net.close_quiet(move fd)
+        id += PORTERS
+    }
+}
+
+fn serve(d: Door, fd: std.os.Fd, id: u64) needs { std.sys.Net, bloodfinder.disk.Wake } fails { std.sys.IoError } {
+    let text = line(fd)?
+    if text.is_empty() { return }
+    let _ = d.calls.try_send(.Asked { id, text })
+    bloodfinder.disk.Wake.wake()
+    std.sys.Net.set_nonblocking(fd, true)?
+    while true {
+        let r = d.replies[id % PORTERS].recv_timeout(300000000)
+        if r.ok() is .Some((to, said)) {
+            // An answer to someone who left.
+            if to != id { continue }
+            std.sys.Net.set_nonblocking(fd, false)?
+            std.sys.Net.send(fd, std.bytes.of_str("$said\n"))?
+            return
+        }
+        if left(fd) {
+            let _ = d.calls.try_send(.Gone { id })
+            bloodfinder.disk.Wake.wake()
+            return
+        }
+    }
+}
+
+fn left(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let b = std.bytes.Bytes.with_capacity(16)
+    let n = std.sys.Net.recv_upto(fd, mut b, 16) catch { std.sys.IoError { kind, .. } => return kind != .WouldBlock }
+    n == 0
+}
+
+fn line(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let b = std.bytes.Bytes.with_capacity(4096)
+    while b.len() < MOST {
+        let n = std.sys.Net.recv_upto(fd, mut b, 65536)?
+        if n == 0 || b.view_of()[b.len() - 1] == '\n' { break }
+    }
+    b.into_str_lossy().trim().clone()
+}
+
+/// Asks the app something, and waits for its answer. An empty answer means that the app isn't running
+/// or closed meanwhile.
+pub fn ask(path: str, text: str) -> str needs { std.sys.Unix, std.sys.Net } {
+    let fd = std.sys.Unix.connect(path) catch { std.sys.IoError { .. } => return "" }
+    let said = try {
+        std.sys.Net.send(fd, std.bytes.of_str("$text\n"))?
+        line(fd)?
+    } catch { std.sys.IoError { .. } => "" }
+    std.sys.Net.close_quiet(move fd)
+    said
+}

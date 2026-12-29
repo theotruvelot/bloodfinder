@@ -1,0 +1,139 @@
+namespace bloodfinder.ops
+
+/// A disk that holds names and what's in them. Like the real one, it refuses to replace anything.
+struct Disk { files: Map<str, u64>, next: u64 }
+
+fn Disk.run(mut d: Disk, s: Step) -> Option<str> {
+    d.next += 1
+    match s {
+        .Copy { from, to } => {
+            if d.files.contains(to) { return .None }
+            let .Some(v) = d.files.lookup(from) else { return .None }
+            d.files.insert(to.clone(), v)
+            .Some(to.clone())
+        },
+        .Move { from, to } => {
+            if d.files.contains(to) { return .None }
+            let .Some(v) = d.files.remove(from) else { return .None }
+            d.files.insert(to.clone(), v)
+            .Some(to.clone())
+        },
+        .Folder { path } | .File { path } => {
+            if d.files.contains(path) { return .None }
+            d.files.insert(path.clone(), d.next + 1000)
+            .Some(path.clone())
+        },
+        .Trash { path } => {
+            let .Some(v) = d.files.remove(path) else { return .None }
+            // A place freed by a restore serves again, as on macOS.
+            let n: u64 = 0
+            while d.files.contains("/trash/$n") { n += 1 }
+            let to = "/trash/$n"
+            d.files.insert(to.clone(), v)
+            .Some(to)
+        },
+    }
+}
+
+/// What people see: everything outside the Trash.
+fn Disk.seen(d: Disk) -> Vec<str> {
+    let out: Vec<str> = []
+    for (k, v) in d.files.entries() { if !k.starts_with("/trash") { out.push("$k=$v") } }
+    out.sort()
+    out
+}
+
+fn Disk.values(d: Disk) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for (_, v) in d.files.entries() { out.push(v) }
+    out.sort()
+    out
+}
+
+fn carry(mut d: Disk, mut h: History, move j: Job, stop: u64, far: bool) -> bool {
+    let n: u64 = 0
+    while j.step() is .Some(s) {
+        if n == stop {
+            j.failed("stop")
+            break
+        }
+        n += 1
+        if far && s is .Move { .. } {
+            j.across()
+            continue
+        }
+        if d.run(s) is .Some(to) { j.worked(to) } else { j.failed("refused") }
+    }
+    let ok = j.error.is_empty()
+    h.file(j)
+    ok
+}
+
+test "undo and redo always lead back to the same files, and nothing is ever lost" (seed: u64, mut random: std.Tape) {
+    let d = Disk { files: Map.new(), next: 0 }
+    let h = History.new()
+    for i in 0..4 { d.files.insert("/f$i", i) }
+    let states: Vec<Vec<str>> = [d.seen()]
+    let ids = d.values()
+    for _ in 0..12 {
+        let steps: Vec<Step> = []
+        for _ in 0..1 + random.pick(3) {
+            let a = "/f${random.pick(8)}"
+            let b = "/f${random.pick(8)}"
+            steps.push(match random.pick(4) {
+                0 => Step.Copy { from: a, to: b },
+                1 => Step.Move { from: a, to: b },
+                2 => Step.File { path: a },
+                _ => Step.Trash { path: a },
+            })
+        }
+        let before = h.past.len()
+        let _ = carry(mut d, mut h, job("x", steps, 0), 99, random.pick(4) == 0)
+        for v in ids { assert d.values().contains(v) }
+        if h.past.len() > before { states.push(d.seen()) } else { assert d.seen() == states[states.len() - 1] }
+    }
+    let i = states.len()
+    while i > 1 {
+        i -= 1
+        let .Some(j) = h.undo() else { assert false; return }
+        assert carry(mut d, mut h, j, 99, random.pick(4) == 0)
+        assert d.seen() == states[i - 1]
+    }
+    assert h.undo() is .None
+    for s in 1..states.len() {
+        let .Some(j) = h.redo() else { assert false; return }
+        assert carry(mut d, mut h, j, 99, false)
+        assert d.seen() == states[s]
+    }
+    for v in ids { assert d.values().contains(v) }
+}
+
+test "an undo that stops halfway can go on later" (seed: u64, mut random: std.Tape) {
+    let d = Disk { files: Map.new(), next: 0 }
+    let h = History.new()
+    for i in 0..4 { d.files.insert("/f$i", i) }
+    let start = d.seen()
+    let steps: Vec<Step> = []
+    for i in 0..4 { steps.push(Step.Move { from: "/f$i", to: "/g$i" }) }
+    assert carry(mut d, mut h, job("x", steps, 0), 99, false)
+    let end = d.seen()
+    let far = random.pick(2) == 0
+    let .Some(j) = h.undo() else { assert false; return }
+    let _ = carry(mut d, mut h, j, random.pick(9), far)
+    while h.undo() is .Some(k) { assert carry(mut d, mut h, k, 99, false) }
+    assert d.seen() == start
+    while h.redo() is .Some(k) { assert carry(mut d, mut h, k, 99, false) }
+    assert d.seen() == end
+}
+
+test "pasting never aims at a name in use" {
+    let used: Vec<str> = ["/a/x.txt", "/b/x.txt"]
+    let s = into(["/a/x.txt", "/c/x.txt"], "/b", true, { _ => false }, { p => used.contains(p) })?
+    assert s == [Step.Copy { from: "/a/x.txt", to: "/b/x 2.txt" }, Step.Copy { from: "/c/x.txt", to: "/b/x 3.txt" }]
+    assert into(["/a/x.txt"], "/a", false, { _ => false }, { p => used.contains(p) })?.len() == 0
+}
+
+test "a folder can't go inside itself" {
+    let no = try { let _ = into(["/a"], "/a/b", false, { _ => true }, { _ => false })?; false } catch { Refused { .. } => true }
+    assert no
+}

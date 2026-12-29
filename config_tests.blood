@@ -1,0 +1,62 @@
+namespace bloodfinder.config
+
+test "the settings that ship are right, and bind every kind of action" {
+    provide { std.sys.Host } {
+        let c = parse(std.sys.Fs.read_text("bloodfinder.conf")?)
+        assert c.errors == []
+        for a in actions() {
+            // These two are for people's own settings.
+            if a.name == "exec" || a.name == "parent" { continue }
+            assert c.keys(a.name) != "" || a.name == "up"
+        }
+    }
+}
+
+test "keys have one name" {
+    assert chord(CMD, "N") == "Cmd+Shift+n" && chord(CMD | SHIFT, "n") == "Cmd+Shift+n" && chord(SHIFT, "?") == "?" && chord(CMD | SHIFT, ".") == "Cmd+."
+    assert chord(SHIFT, "tab") == "Shift+tab" && chord(ALT, "~") == "~" && chord(0, "é") == "é"
+    assert shown("Cmd+Shift+n") == "⇧⌘N" && shown("g") == "g" && shown("Cmd+up") == "⌘↑"
+}
+
+test "binds" {
+    let c = parse("bind = g h, go, ~/a, b\nbind = Cmd+Shift+N, new_folder\nbind = comma, help")
+    assert c.errors == [] && c.binds[0] == Bind { keys: ["g", "h"], action: "go", arg: "~/a, b" }
+    assert c.binds[1].keys == ["Cmd+Shift+n"] && c.binds[2].keys == [","]
+    assert c.find(["g"]) is .More && c.find(["x"]) is .Nothing && c.find(["g", "h"]) is .Act { .. }
+}
+
+test "a later line replaces a bind, or takes it away" {
+    let c = parse("bind = a, up\nbind = b, up\nbind = a, down\nbind = b, none")
+    assert c.binds == [Bind { keys: ["a"], action: "down", arg: "" }]
+}
+
+test "an app for each kind of file" {
+    let c = parse("app = .CSV, /Applications/A, B.app\napp = md, Marked\napp = csv\napp = , X")
+    assert c.apps.lookup("csv") == .Some("/Applications/A, B.app") && c.apps.lookup("md") == .Some("Marked") && c.errors.len() == 2
+}
+
+test "writing an app changes its line and nothing else" {
+    provide { std.sys.Host } {
+        let text = "# mine\r\nbind = a, up\n\napp = csv, Old\nnope\n# app = csv, Not me\napp = csv, Older\n"
+        assert with_app(text, "csv", "/New.app")? == "# mine\r\nbind = a, up\n\napp = csv, /New.app\nnope\n# app = csv, Not me\n"
+        assert with_app(text, "csv", "")? == "# mine\r\nbind = a, up\n\nnope\n# app = csv, Not me\n"
+        assert with_app(text, "md", "M")? == "${text}app = md, M\n"
+        assert with_app("", "md", "M")? == "app = md, M\n" && with_app("hidden = true", "md", "M")? == "hidden = true\napp = md, M"
+        // What a line can't hold is refused, not written wrong.
+        for bad in ["a,b", "a\nb", " a"] { assert (with_app(text, bad, "M") catch { Bad { .. } => "refused" }) == "refused" }
+        let shipped = std.sys.Fs.read_text("bloodfinder.conf")?
+        assert with_app(with_app(shipped, "csv", "X")?, "csv", "")? == shipped
+    }
+}
+
+test "mistakes are reported and the rest works" {
+    let c = parse("bind = a, dance\nbind = hyper+a, up\nbind = , up\nbind = g, go\nsort = color\nnope\naccent = 12\nhidden = yes\nbind = x, up\nbind = x y, down")
+    assert c.errors.len() == 8 && c.hidden && c.binds.len() == 2
+}
+
+test "any text is safe to read" (seed: u64, mut random: std.Tape) {
+    let bits: Vec<str> = ["bind", "=", ",", "+", " ", "\n", "é", "cmd", "go", "a", "#", "accent", "sort"]
+    let text = ""
+    for _ in 0..random.pick(40) { text.push(bits[random.pick(13)]) }
+    let _ = parse(text)
+}

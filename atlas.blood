@@ -1,0 +1,46 @@
+/// Builds the graph of a folder: first its files, then what each one says, a little at a time.
+namespace bloodfinder.atlas
+
+pub struct Atlas {
+    graph: bloodfinder.graph.Graph
+    walk: bloodfinder.walk.Walk
+    /// The node of each folder, by its path from the top.
+    at: Map<str, u64>
+    ix: Option<bloodfinder.links.Index>
+    /// The next node whose text is to be read.
+    next: u64
+}
+
+pub fn Atlas.new(top: str, ignore: Vec<str>, hidden: bool) -> Atlas {
+    let at: Map<str, u64> = Map.new()
+    at.insert("", 0)
+    Atlas { graph: bloodfinder.graph.Graph.new(top), walk: bloodfinder.walk.Walk.new(top, ignore, hidden), at, ix: .None, next: 0 }
+}
+
+/// Whether files are still being read.
+pub fn Atlas.reading(a: Atlas) -> bool { a.ix is .None || a.next < a.graph.nodes.len() }
+
+/// Works for about `ms` milliseconds.
+pub fn Atlas.work(mut a: Atlas, ms: u64) needs { std.sys.Fs } {
+    let end = std.perf.now_ns() + ms * 1000000
+    while std.perf.now_ns() < end && a.reading() {
+        if a.ix is .None {
+            // Past the limit, only the top folder is still counted, so that big trees end at once.
+            if a.walk.done() || a.graph.skipped > 0 {
+                a.ix = .Some(bloodfinder.links.index(a.graph.paths()))
+                a.graph.spread()
+                continue
+            }
+            for f in a.walk.next() {
+                let up = a.at.lookup(if f.rel.contains("/") { bloodfinder.names.parent(f.rel) } else { "" }) ?? 0
+                if a.graph.add(up, f.name, f.folder, 0) && f.folder { a.at.insert(f.rel.clone(), a.graph.nodes.len() - 1) }
+            }
+            continue
+        }
+        let i = a.next
+        a.next += 1
+        if a.graph.nodes[i].folder || !bloodfinder.links.readable(a.graph.nodes[i].name) { continue }
+        let .Some(text) = bloodfinder.walk.read_text(a.graph.nodes[i].path, 256 * 1024) else { continue }
+        if a.ix is .Some(ix) { a.graph.read(ix, i, text) }
+    }
+}

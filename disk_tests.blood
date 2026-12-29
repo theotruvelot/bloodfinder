@@ -1,0 +1,56 @@
+namespace bloodfinder.disk
+
+bundle Real = { bloodfinder.mac.Files, std.sys.Host }
+
+fn place() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let (_, n) = std.sys.Fs.temp_seed("bf")
+    let dir = "${std.sys.Fs.resolve("/tmp")?}/bloodfinder-test-$n"
+    std.sys.Fs.make_dir_all("$dir/trash")?
+    dir
+}
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(text)
+    std.sys.Fs.write(path, bytes)?
+}
+
+test "steps on a real disk, which never replace anything" {
+    provide { Real } {
+        let d = place()?
+        defer { std.sys.Fs.remove_tree(d) ?? () }
+        let t = "$d/trash"
+        let stop = std.sync.Atomic.new(false)
+        std.sys.Fs.make_dir_all("$d/a/été")?
+        put("$d/a/été/x", "un")?
+        std.sys.Fs.symlink("été/x", "$d/a/lien")?
+        put("$d/b", "deux")?
+
+        assert carry(.Copy { from: "$d/a", to: "$d/a2" }, stop, t) == .Worked { path: "$d/a2" }
+        assert std.sys.Fs.read_text("$d/a2/été/x")? == "un" && std.sys.Fs.read_link("$d/a2/lien")? == "été/x"
+        // Every way to take a name in use fails, and the file there stays.
+        for s in [
+            bloodfinder.ops.Step.Copy { from: "$d/a", to: "$d/b" }, bloodfinder.ops.Step.Move { from: "$d/a", to: "$d/b" },
+            bloodfinder.ops.Step.File { path: "$d/b" }, bloodfinder.ops.Step.Folder { path: "$d/b" },
+        ] {
+            assert carry(s, stop, t) == .Failed { why: "« b » existe déjà" }
+        }
+        assert std.sys.Fs.read_text("$d/b")? == "deux"
+        assert carry(.Move { from: "$d/b", to: "$d/B" }, stop, t) == .Worked { path: "$d/B" }
+        assert carry(.Move { from: "$d/non", to: "$d/c" }, stop, t) == .Failed { why: "« non » n'est plus là" }
+        assert carry(.Move { from: "$d/B", to: "$d/non/c" }, stop, t) == .Failed { why: "« non » n'est plus là" }
+        assert carry(.Trash { path: "$d/a" }, stop, t) == .Worked { path: "$t/0" }
+        assert !exists("$d/a") && exists("$t/0/été/x")
+    }
+}
+
+test "a stopped copy leaves nothing behind" {
+    provide { Real } {
+        let d = place()?
+        defer { std.sys.Fs.remove_tree(d) ?? () }
+        std.sys.Fs.make_dir_all("$d/a/b")?
+        let stop = std.sync.Atomic.new(true)
+        assert carry(.Copy { from: "$d/a", to: "$d/c" }, stop, "$d/trash") == .Failed { why: "arrêté" }
+        assert std.sys.Fs.list(d)?.len() == 2
+    }
+}
